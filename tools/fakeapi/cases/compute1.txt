@@ -1,0 +1,21 @@
+flavor list
+flavor list --long
+flavor list --all -f json
+flavor show m1.tiny
+flavor show 2
+flavor create f1 --ram 1024 --vcpus 2 --property a=b
+flavor set m1.small --property x=y
+flavor unset m1.small --property hw:cpu_policy
+flavor delete m1.tiny
+keypair list
+keypair show key1
+keypair show key1 --public-key
+keypair delete key1
+aggregate list
+aggregate list --long
+aggregate show agg1
+aggregate create ag2 --zone z1
+aggregate set agg1 --name ag3 --property foo=bar
+aggregate unset agg1 --property ssd
+aggregate add host agg1 h3
+aggregate delete agg1

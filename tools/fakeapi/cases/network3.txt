@@ -1,0 +1,24 @@
+security group list
+security group show default
+security group create sg2 --description hello
+security group rule list
+security group rule list default
+security group rule show sgr00000-0000-0000-0000-000000000001
+security group rule create default --protocol tcp --dst-port 80:81 --remote-ip 10.0.0.0/8
+security group rule delete sgr00000-0000-0000-0000-000000000002
+floating ip list
+floating ip list --long
+floating ip show 172.24.4.10
+floating ip set 172.24.4.10 --description x
+floating ip unset 172.24.4.10 --port
+network qos policy list
+network qos policy show qos1
+network qos rule list qos1
+network agent list
+network agent show ag1
+address scope list
+address scope show scope1
+subnet pool list --long
+subnet pool show pool1
+network rbac list --long
+network rbac show rb1

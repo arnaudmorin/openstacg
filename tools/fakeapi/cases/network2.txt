@@ -1,0 +1,19 @@
+port list
+port list --long
+port list --network private
+port show p0000000-0000-0000-0000-000000000001
+port show p0000000-0000-0000-0000-000000000001 -f json
+port create --network private port2 --fixed-ip subnet=private-subnet,ip-address=10.0.0.20
+port set p0000000-0000-0000-0000-000000000001 --name newname --security-group default
+port unset p0000000-0000-0000-0000-000000000001 --security-group default
+port delete p0000000-0000-0000-0000-000000000001
+router list
+router list --long
+router show router1
+router show router1 -f json
+router create r2 --description d
+router set router1 --route destination=10.10.0.0/24,gateway=10.0.0.3
+router unset router1 --route destination=192.168.1.0/24,gateway=10.0.0.7
+router add subnet router1 private-subnet
+router remove port router1 p0000000-0000-0000-0000-000000000001
+router delete router1

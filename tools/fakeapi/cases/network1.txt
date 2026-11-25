@@ -1,0 +1,18 @@
+network list
+network list --long
+network list --external
+network show private
+network show private -f json
+network create net2 --description d --tag x
+network create net3 --provider-network-type vlan --provider-segment 5 --mtu 1400 --no-share
+network set private --name p2 --tag t2 --extra-property type=int,name=foo,value=3
+network unset private --all-tag
+network delete private
+subnet list
+subnet list --long
+subnet list --network private
+subnet show private-subnet
+subnet create sub2 --network private --subnet-range 10.1.0.0/24 --dns-nameserver 9.9.9.9
+subnet set private-subnet --dns-nameserver 9.9.9.9 --no-dhcp
+subnet unset private-subnet --dns-nameserver 8.8.8.8 --tag a
+subnet delete private-subnet

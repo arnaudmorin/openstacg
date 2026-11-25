@@ -1,0 +1,34 @@
+server list
+server list --long
+server list --all-projects -f json
+server list -c ID -c "Created At" -c "Security Groups"
+server show vm1
+server show vm2 -f json
+server show vm1 --diagnostics
+server pause vm1
+server lock vm1 --reason x
+server reboot vm1 --hard
+server stop vm1 vm2
+server delete vm2
+server set vm1 --name vm3 --property a=b --tag t1
+server unset vm1 --property k
+server add volume vm1 vol1
+server remove volume vm1 vol1
+server volume list vm1
+server add network vm1 private
+server remove network vm1 private
+server add security group vm1 default
+server event list vm1
+server event show vm1 req-1
+server group list --long
+server group show group1
+server group create g2 --policy affinity
+compute service list --long
+hypervisor list
+hypervisor show host1
+server migration list
+usage show --start 2026-01-01 --end 2026-01-02
+server create --flavor m1.tiny --image cirros --network private newvm
+server rebuild vm1 --image cirros
+server resize vm1 --flavor m1.small
+server migrate vm1 --live-migration
