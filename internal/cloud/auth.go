@@ -1,7 +1,6 @@
 package cloud
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/term"
 )
 
 var PromptPassword = func(prompt string) (string, error) {
@@ -20,11 +21,9 @@ var PromptPassword = func(prompt string) (string, error) {
 	}
 	defer tty.Close()
 	fmt.Fprint(tty, prompt)
-	restore := disableEcho(tty)
-	line, err := bufio.NewReader(tty).ReadString('\n')
-	restore()
+	pw, err := term.ReadPassword(int(tty.Fd()))
 	fmt.Fprintln(tty)
-	return strings.TrimRight(line, "\r\n"), err
+	return string(pw), err
 }
 
 func (s *Session) Authenticate() error { return s.authenticate(s.Cache) }

@@ -6,6 +6,14 @@ It keeps the command names and main flags of python-openstackclient
 (`openstacg server list --long -f json` works like `openstack server list --long -f json`), but talks to the APIs directly, following
 the [api-ref](https://docs.openstack.org/api-ref/) of each service, and prints the API field names.
 
+Each push to `master` publishes a release (`0.1.<build number>`) with binaries for Linux and macOS
+(amd64, arm64):
+
+    curl -Lo openstacg https://github.com/arnaudmorin/openstacg/releases/latest/download/openstacg
+    chmod +x openstacg
+
+Or build from sources:
+
     make            # builds bin/openstacg
     make install    # installs to /usr/local/bin
 
