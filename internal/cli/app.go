@@ -14,6 +14,8 @@ import (
 
 var Version = "dev"
 
+const Prog = "openstacg"
+
 var globalFlags = []Flag{
 	Str("os-cloud", "Cloud name in clouds.yaml (env: OS_CLOUD)"),
 	Str("os-region-name", "Region name (env: OS_REGION_NAME)"),
@@ -105,10 +107,12 @@ func (a *App) run(argv []string) int {
 		case "help":
 			return a.help(cmdWords[1:])
 		case "complete":
-			fmt.Fprint(a.Stdout, bashCompletion)
-			return 0
+			return a.completion(cmdWords[1:])
 		case "__complete":
-			a.completeWords(words[1:])
+			a.completeWords(words[1:], false)
+			return 0
+		case "__complete-desc":
+			a.completeWords(words[1:], true)
 			return 0
 		}
 	}
@@ -137,7 +141,7 @@ func (a *App) run(argv []string) int {
 		var pe *ParseError
 		if errors.As(err, &pe) {
 			fmt.Fprintf(a.Stderr, "%s %s\n", a.paint(red+bold, "Error:"), pe.Msg)
-			fmt.Fprintf(a.Stderr, "Usage: %s\nSee 'openstack %s --help'.\n", usage(cmd), cmd.Name)
+			fmt.Fprintf(a.Stderr, "Usage: %s\nSee '%s %s --help'.\n", usage(cmd), Prog, cmd.Name)
 			return 2
 		}
 		return a.fail(err)
@@ -306,7 +310,7 @@ func (a *App) unknown(words []string) int {
 }
 
 func usage(c *Cmd) string {
-	parts := []string{"openstack", c.Name}
+	parts := []string{Prog, c.Name}
 	for _, f := range c.Flags {
 		if f.Required {
 			parts = append(parts, "--"+f.Name+" "+f.meta())
@@ -339,7 +343,7 @@ func (a *App) help(words []string) int {
 func (a *App) globalHelp(only []string) {
 	w := a.Stdout
 	if only == nil {
-		fmt.Fprintf(w, "%s openstack [global flags] <command> [flags] [args]\n\n", a.paint(bold, "Usage:"))
+		fmt.Fprintf(w, "%s %s [global flags] <command> [flags] [args]\n\n", a.paint(bold, "Usage:"), Prog)
 		fmt.Fprintln(w, a.paint(bold, "Global flags:"))
 		a.flagTable(globalFlags)
 		fmt.Fprintln(w)
@@ -366,7 +370,7 @@ func (a *App) globalHelp(only []string) {
 		}
 		fmt.Fprintln(w)
 	}
-	fmt.Fprintln(w, "Command words can be abbreviated (e.g. 'openstack ser li'). Use 'openstack help <command>' for details.")
+	fmt.Fprintf(w, "Command words can be abbreviated (e.g. '%[1]s ser li'). Use '%[1]s help <command>' for details.\n", Prog)
 }
 
 func (a *App) cmdHelp(c *Cmd) {
@@ -400,7 +404,7 @@ func (a *App) cmdHelp(c *Cmd) {
 			fmt.Fprintf(w, "Mutually exclusive: --%s\n", strings.Join(ex, ", --"))
 		}
 	}
-	fmt.Fprintln(w, "\nGlobal flags are listed by 'openstack --help'.")
+	fmt.Fprintf(w, "\nGlobal flags are listed by '%s --help'.\n", Prog)
 }
 
 func (a *App) flagTable(fs []Flag) {
@@ -437,50 +441,3 @@ func (a *App) flagTable(fs []Flag) {
 		fmt.Fprintf(a.Stdout, "  %s%s%s%s\n", a.paint(cyan, left[i]), strings.Repeat(" ", pad), sep, help)
 	}
 }
-
-func (a *App) completeWords(words []string) {
-	if len(words) == 0 {
-		return
-	}
-	cur := words[len(words)-1]
-	prev := words[:len(words)-1]
-	var cmdWords []string
-	for _, w := range prev {
-		if strings.HasPrefix(w, "-") {
-			break
-		}
-		cmdWords = append(cmdWords, w)
-	}
-	var out []string
-	if c, n := find(cmdWords); c != nil && n == len(cmdWords) && registry[strings.Join(cmdWords, " ")] != nil {
-		if strings.HasPrefix(cur, "-") {
-			for _, f := range append(c.allFlags(), globalFlags...) {
-				out = append(out, "--"+f.Name)
-			}
-		}
-	} else {
-		seen := map[string]bool{}
-		for _, n := range matching(append(cmdWords, cur)) {
-			w := strings.Fields(n)[len(cmdWords)]
-			if !seen[w] {
-				seen[w] = true
-				out = append(out, w)
-			}
-		}
-	}
-	for _, o := range out {
-		if strings.HasPrefix(o, cur) {
-			fmt.Fprintln(a.Stdout, o)
-		}
-	}
-}
-
-const bashCompletion = `_openstack()
-{
-  local cur="${COMP_WORDS[COMP_CWORD]}"
-  COMPREPLY=( $(openstack __complete "${COMP_WORDS[@]:1:COMP_CWORD-1}" "$cur" 2>/dev/null) )
-  [ ${#COMPREPLY[@]} -eq 0 ] && COMPREPLY=( $(compgen -f -- "$cur") )
-  return 0
-}
-complete -F _openstack openstack
-`

@@ -1,5 +1,5 @@
 GO      ?= go
-BIN     ?= bin/openstack
+BIN     ?= bin/openstacg
 PREFIX  ?= /usr/local
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
@@ -8,14 +8,14 @@ LDFLAGS ?= -s -w -X main.version=$(VERSION)
 
 all: build ## Build the binary (default)
 
-build: ## Build bin/openstack
-	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/openstack
+build: ## Build bin/openstacg
+	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/openstacg
 
 install: build ## Install to $(PREFIX)/bin
-	install -D -m 0755 $(BIN) $(DESTDIR)$(PREFIX)/bin/openstack
+	install -D -m 0755 $(BIN) $(DESTDIR)$(PREFIX)/bin/openstacg
 
 uninstall: ## Remove the installed binary
-	rm -f $(DESTDIR)$(PREFIX)/bin/openstack
+	rm -f $(DESTDIR)$(PREFIX)/bin/openstacg
 
 test: ## Run Go tests
 	$(GO) test ./...

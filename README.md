@@ -1,18 +1,19 @@
 # openstacg
 
-A fast OpenStack command line client written in Go, a single static binary named `openstack`.
+A fast OpenStack command line client written in Go, a single static binary named `openstacg`.
 
 It keeps the command names and main flags of python-openstackclient
-(`openstack server list --long -f json` still works), but talks to the APIs directly, following
+(`openstacg server list --long -f json` works like `openstack server list --long -f json`), but talks to the APIs directly, following
 the [api-ref](https://docs.openstack.org/api-ref/) of each service, and prints the API field names.
 
-    make            # builds bin/openstack
+    make            # builds bin/openstacg
     make install    # installs to /usr/local/bin
 
 Services: identity v3, compute v2.1, network v2.0 (with BGP, BGP VPN, FWaaS v2, VPNaaS, SFC, TaaS and
 logging), image v2, block storage v3, workflow v2 (mistral), plus quotas, limits, availability zones
 and versions. Each service follows its api-ref; what is left out is listed below.
-`openstack --help` lists the commands, `openstack help <command>` shows one. Command words can be abbreviated (`openstack ser li`).
+`openstacg --help` lists the commands, `openstacg help <command>` shows one. Command words can be
+abbreviated (`openstacg ser li`).
 
 ## What is different from python-openstackclient
 
@@ -23,7 +24,7 @@ and versions. Each service follows its api-ref; what is left out is listed below
 - **No useless round-trips.** IDs are used as-is (no "does it exist" GET); names cost one filtered
   list call. The current project, user and domains are read from the token, so `--project demo`
   needs no keystone call. Neutron lists request only the shown columns (`fields=`). `server list`
-  only fetches the images it shows, and reads flavors from the server (2.47+). `token issue` and
+  only fetches the images it shows, and reads flavors from the server. `token issue` and
   `catalog list` make no call at all. Use `--timing` to see each call.
 - **Microversions.** Compute and block storage requests always ask for the `latest` microversion:
   no version discovery, no negotiation, no per-command checks. A cloud too old for a feature
@@ -40,7 +41,26 @@ and versions. Each service follows its api-ref; what is left out is listed below
   recognized and mirrored. `console screenshot <server> [--type 'root\r'] [--wait 3s]` prints the
   noVNC screen as text. Both also take a console URL. "Ctrl+[ d" disconnects. Ported from
   [osconsole](https://github.com/arnaudmorin/osconsole).
-- Shell completion: `source <(openstack complete)`.
+
+## Shell completion
+
+`openstacg complete <shell>` prints the completion script for bash, zsh or fish. It completes
+command words, flags and flag values (e.g. `-f table|json|yaml|value`), with descriptions in zsh
+and fish; it never calls an API.
+
+bash, in `~/.bashrc`:
+
+    source <(openstacg complete bash)
+
+zsh, in `~/.zshrc` after `compinit`:
+
+    source <(openstacg complete zsh)
+
+or install it in your `fpath`: `openstacg complete zsh > "${fpath[1]}/_openstacg"`.
+
+fish:
+
+    openstacg complete fish > ~/.config/fish/completions/openstacg.fish
 
 ## Dropped
 
