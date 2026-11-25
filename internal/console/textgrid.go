@@ -81,6 +81,9 @@ type Recognizer struct {
 	cur        *layout
 	fbW, fbH   int
 	lastDetect time.Time
+
+	grid            [][]Cell
+	rowGood, rowBad []int
 }
 
 func NewRecognizer(fonts []*Font) *Recognizer {
@@ -311,42 +314,79 @@ func (r *Recognizer) Recognize(fb *Framebuffer) [][]Cell {
 		r.detect(fb)
 	}
 	if r.cur == nil {
+		r.grid = nil
 		return nil
 	}
-	grid, good, bad := r.recognize(fb)
-	// Guest changed font or mode: try again, at most once per second.
-	if bad > 5 && bad*5 > good && time.Since(r.lastDetect) > time.Second {
+	r.all(fb)
+	if r.misdetected() {
 		r.detect(fb)
-		grid, _, _ = r.recognize(fb)
+		r.all(fb)
 	}
-	return grid
+	return r.grid
 }
 
-func (r *Recognizer) recognize(fb *Framebuffer) ([][]Cell, int, int) {
+// Update recognizes again only the character rows touched by the damage.
+// The rows of the returned grid are replaced, never modified in place.
+func (r *Recognizer) Update(fb *Framebuffer, damage []Rect, full bool) [][]Cell {
+	if full || r.grid == nil || r.cur == nil || fb.W != r.fbW || fb.H != r.fbH {
+		return r.Recognize(fb)
+	}
 	l := r.cur
-	grid := make([][]Cell, l.rows)
-	rows := make([]uint32, l.ch)
-	good, bad := 0, 0
-	for row := 0; row < l.rows; row++ {
-		grid[row] = make([]Cell, l.cols)
-		for col := 0; col < l.cols; col++ {
-			fg, bg := l.cellBits(fb, col, row, rows)
-			m := l.match(rows)
-			if !m.ok {
-				bad++
-			} else if m.r != ' ' {
-				good++
+	done := make(map[int]bool)
+	for _, d := range damage {
+		for row := d.Y / l.ch; row <= (d.Y+d.H-1)/l.ch && row < l.rows; row++ {
+			if !done[row] {
+				done[row] = true
+				r.row(fb, row)
 			}
-			c := Cell{R: m.r, FG: vgaIndex(fg), BG: vgaIndex(bg),
-				Cursor: m.cursor}
-			if c.R == ' ' && !c.Cursor {
-				// No ink: the foreground color is meaningless.
-				c.FG = 7
-			}
-			grid[row][col] = c
 		}
 	}
-	return grid, good, bad
+	if r.misdetected() {
+		r.detect(fb)
+		r.all(fb)
+	}
+	return r.grid
+}
+
+// misdetected tells whether the guest changed font or mode; checked at most once per second.
+func (r *Recognizer) misdetected() bool {
+	good, bad := 0, 0
+	for i := range r.rowGood {
+		good += r.rowGood[i]
+		bad += r.rowBad[i]
+	}
+	return bad > 5 && bad*5 > good && time.Since(r.lastDetect) > time.Second
+}
+
+func (r *Recognizer) all(fb *Framebuffer) {
+	n := r.cur.rows
+	r.grid, r.rowGood, r.rowBad = make([][]Cell, n), make([]int, n), make([]int, n)
+	for row := 0; row < n; row++ {
+		r.row(fb, row)
+	}
+}
+
+func (r *Recognizer) row(fb *Framebuffer, row int) {
+	l := r.cur
+	cells := make([]Cell, l.cols)
+	rows := make([]uint32, l.ch)
+	good, bad := 0, 0
+	for col := 0; col < l.cols; col++ {
+		fg, bg := l.cellBits(fb, col, row, rows)
+		m := l.match(rows)
+		if !m.ok {
+			bad++
+		} else if m.r != ' ' {
+			good++
+		}
+		c := Cell{R: m.r, FG: vgaIndex(fg), BG: vgaIndex(bg), Cursor: m.cursor}
+		if c.R == ' ' && !c.Cursor {
+			// No ink: the foreground color is meaningless.
+			c.FG = 7
+		}
+		cells[col] = c
+	}
+	r.grid[row], r.rowGood[row], r.rowBad[row] = cells, good, bad
 }
 
 // vgaPalette is the standard 16 color VGA text mode palette.

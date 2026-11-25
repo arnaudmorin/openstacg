@@ -97,8 +97,10 @@ type VNCClient struct {
 	w     io.Writer
 	Name  string
 
-	mu sync.Mutex // protects FB
-	FB *Framebuffer
+	mu         sync.Mutex // protects FB and the damage
+	FB         *Framebuffer
+	damage     []Rect
+	fullDamage bool
 
 	// OnUpdate is called (with mu held) after each framebuffer update.
 	OnUpdate func(fb *Framebuffer)
@@ -344,6 +346,7 @@ func (v *VNCClient) framebufferUpdate() error {
 		h := int(binary.BigEndian.Uint16(rh[6:]))
 		enc := int32(binary.BigEndian.Uint32(rh[8:]))
 		fb := v.FB
+		v.addDamage(Rect{x, y, w, h})
 
 		switch enc {
 		case encRaw:
@@ -381,6 +384,7 @@ func (v *VNCClient) framebufferUpdate() error {
 			}
 		case encDesktopSize:
 			v.FB = NewFramebuffer(w, h)
+			v.fullDamage = true
 		default:
 			return fmt.Errorf("unsupported encoding %d", enc)
 		}
@@ -389,6 +393,24 @@ func (v *VNCClient) framebufferUpdate() error {
 		v.OnUpdate(v.FB)
 	}
 	return nil
+}
+
+type Rect struct{ X, Y, W, H int }
+
+func (v *VNCClient) addDamage(r Rect) {
+	if v.fullDamage || len(v.damage) >= 256 {
+		v.fullDamage, v.damage = true, nil
+		return
+	}
+	v.damage = append(v.damage, r)
+}
+
+// TakeDamage returns the areas updated since the last call (all of it if
+// full is set); mu must be held.
+func (v *VNCClient) TakeDamage() (d []Rect, full bool) {
+	d, full = v.damage, v.fullDamage
+	v.damage, v.fullDamage = nil, false
+	return d, full
 }
 
 type VNCOptions struct {
@@ -480,20 +502,34 @@ func interactive(v *VNCClient, rec *Recognizer, o VNCOptions) error {
 	defer term.Restore(0, state)
 
 	out := os.Stdout
-	// Alternate screen; one status line on top, remote screen below.
-	fmt.Fprint(out, "\x1b[?1049h\x1b[H\x1b[2J")
-	defer fmt.Fprint(out, "\x1b[0m\x1b[?25h\x1b[?1049l")
-	fmt.Fprintf(out, "\x1b[7m Connected to %s (VNC). Type \"Ctrl+[ d\" "+
-		"to disconnect. \x1b[0m", v.Name)
+	// Alternate screen without line wrap: a remote row wider than the
+	// terminal must not spill on the next line.
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?7l\x1b[H\x1b[2J")
+	defer fmt.Fprint(out, "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
 
-	r := NewRenderer(out, o.Color, 2)
-	v.OnUpdate = func(fb *Framebuffer) {
-		r.Draw(rec.Recognize(fb))
+	r := NewRenderer(out, o.Color, fmt.Sprintf("%s (VNC) | Ctrl+[ d to disconnect", v.Name))
+	updates := make(chan struct{}, 1)
+	v.OnUpdate = func(*Framebuffer) {
+		select {
+		case updates <- struct{}{}:
+		default:
+		}
 	}
 	v.OnBell = func() { out.Write([]byte{7}) }
 
 	done := make(chan error, 2)
 	go func() { done <- v.Run() }()
+	go func() {
+		for range updates {
+			// Let a burst of updates (e.g. a scroll) land before drawing.
+			time.Sleep(10 * time.Millisecond)
+			v.mu.Lock()
+			d, full := v.TakeDamage()
+			grid := rec.Update(v.FB, d, full)
+			v.mu.Unlock()
+			r.Draw(grid)
+		}
+	}()
 	go func() {
 		buf := make([]byte, 256)
 		var prev byte

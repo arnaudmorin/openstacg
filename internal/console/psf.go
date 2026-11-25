@@ -34,6 +34,12 @@ type Font struct {
 //go:embed fonts/vga8x16.psf
 var vgaFont []byte
 
+// linuxFont is the built-in 8x16 font of the Linux kernel (fbcon default),
+// used by guests on a framebuffer console (e.g. virtio-gpu).
+//
+//go:embed fonts/linux8x16.psf
+var linuxFont []byte
+
 var defaultFontPaths = []string{
 	"/usr/share/consolefonts/Uni2-VGA16.psf.gz",
 	"/usr/share/consolefonts/Lat15-VGA16.psf.gz",
@@ -58,7 +64,11 @@ func LoadFonts(patterns []string) ([]*Font, error) {
 	if err != nil {
 		return nil, err
 	}
-	fonts := []*Font{vga}
+	linux, err := ParsePSF("linux8x16 (embedded)", linuxFont)
+	if err != nil {
+		return nil, err
+	}
+	fonts := []*Font{vga, linux}
 	for _, p := range patterns {
 		matches, err := filepath.Glob(p)
 		if err != nil {
