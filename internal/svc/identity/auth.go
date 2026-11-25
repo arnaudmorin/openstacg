@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"fmt"
 	"net/url"
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
@@ -17,6 +18,104 @@ func init() {
 		cli.Cmd{
 			Name: "token issue", Help: "Show the token of the current session", Out: cli.OutShow,
 			Run: tokenIssue,
+		},
+		cli.Cmd{
+			Name: "token show", Help: "Validate a token and show its details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("token", "Token to validate")},
+			Flags: []cli.Flag{
+				cli.Bool("allow-expired", "Allow fetching a token that expired recently"),
+				cli.Bool("catalog", "Include the service catalog"),
+			},
+			Run: func(c *cli.Ctx) error {
+				q := url.Values{}
+				if !c.Bool("catalog") {
+					q.Set("nocatalog", "")
+				}
+				if c.Bool("allow-expired") {
+					q.Set("allow_expired", "true")
+				}
+				r, err := c.Do(svc, cloud.Req{Method: "GET", URL: "/auth/tokens", Query: q, Headers: map[string]string{"X-Subject-Token": c.Arg("token")}})
+				if err != nil {
+					return err
+				}
+				m, err := r.JSON()
+				if err != nil {
+					return err
+				}
+				return printObj(c, cli.Sub(m, "token"))
+			},
+		},
+		cli.Cmd{
+			Name: "token check", Help: "Check that a token is valid (exit 1 if not)",
+			Args:  []cli.Arg{cli.Pos("token", "Token to validate")},
+			Flags: []cli.Flag{cli.Bool("allow-expired", "Accept a token that expired recently")},
+			Run: func(c *cli.Ctx) error {
+				q := url.Values{}
+				if c.Bool("allow-expired") {
+					q.Set("allow_expired", "true")
+				}
+				r, err := c.Do(svc, cloud.Req{Method: "HEAD", URL: "/auth/tokens", Query: q, Headers: map[string]string{"X-Subject-Token": c.Arg("token")}, OK: []int{200, 404}})
+				if err != nil {
+					return err
+				}
+				if r.Status == 404 {
+					return &cli.ExitError{Code: 1, Msg: "token is not valid"}
+				}
+				fmt.Fprintln(c.Out, "token is valid")
+				return nil
+			},
+		},
+		cli.Cmd{
+			Name: "auth project list", Help: "List the projects the authenticated user can scope to", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				items, err := c.GetAll(svc, "/auth/projects", "projects", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cli.Cols("ID", "id", "Name", "name", "Domain ID", "domain_id", "Enabled", "enabled"))
+			},
+		},
+		cli.Cmd{
+			Name: "auth domain list", Help: "List the domains the authenticated user can scope to", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				items, err := c.GetAll(svc, "/auth/domains", "domains", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cli.Cols("ID", "id", "Name", "name", "Enabled", "enabled"))
+			},
+		},
+		cli.Cmd{
+			Name: "auth system list", Help: "List the system scopes the authenticated user can scope to", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				m, err := c.Get(svc, "/auth/system", nil)
+				if err != nil {
+					return err
+				}
+				var rows []M
+				for _, s := range cli.Maps(m["system"]) {
+					for k, v := range s {
+						if cli.Truthy(v) {
+							rows = append(rows, M{"system": k})
+						}
+					}
+				}
+				return c.PrintList(rows, cli.Cols("System", "system"))
+			},
+		},
+		cli.Cmd{
+			Name: "revoke event list", Help: "List the token revocation events", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Str("since", "List only the events issued after this date, YYYY-mm-ddTHH:MM:SSZ")},
+			Run: func(c *cli.Ctx) error {
+				q := url.Values{}
+				setQuery(c, q, "since", "since")
+				m, err := c.Get(svc, "/OS-REVOKE/events", q)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(cli.Maps(m["events"]), cli.Cols("Issued Before", "issued_before", "Revoked At", "revoked_at", "User ID", "user_id",
+					"Project ID", "project_id", "Domain ID", "domain_id", "Role ID", "role_id", "Audit ID", "audit_id", "Audit Chain ID", "audit_chain_id", "Trust ID", "OS-TRUST:trust_id", "Expires At", "expires_at"))
+			},
 		},
 		cli.Cmd{
 			Name: "token revoke", Help: "Revoke a token",

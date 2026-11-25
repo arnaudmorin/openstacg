@@ -3,21 +3,23 @@ package volume
 import (
 	"net/url"
 	"sort"
+	"strings"
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
+var connFlags = []cli.Flag{
+	cli.Str("initiator", "IQN of the initiator attaching to"),
+	cli.Str("ip", "IP of the system attaching to"),
+	cli.Str("host", "Name of the host attaching to"),
+	cli.Str("platform", "Platform type"),
+	cli.Str("os-type", "OS type"),
+	cli.Bool("multipath", "Use multipath"),
+	cli.Bool("no-multipath", "Do not use multipath (default)"),
+	cli.Str("mountpoint", "Mountpoint the volume will be attached at"),
+}
+
 func init() {
-	connFlags := []cli.Flag{
-		cli.Str("initiator", "IQN of the initiator attaching to"),
-		cli.Str("ip", "IP of the system attaching to"),
-		cli.Str("host", "Name of the host attaching to"),
-		cli.Str("platform", "Platform type"),
-		cli.Str("os-type", "OS type"),
-		cli.Bool("multipath", "Use multipath"),
-		cli.Bool("no-multipath", "Do not use multipath (default)"),
-		cli.Str("mountpoint", "Mountpoint the volume will be attached at"),
-	}
 	att := []cli.Arg{cli.Pos("attachment", "Volume attachment (ID)")}
 	logFlags := func(verb string) []cli.Flag {
 		return []cli.Flag{
@@ -42,7 +44,7 @@ func init() {
 			Flags: join([]cli.Flag{
 				cli.Bool("connect", "Make an active connection using the connector options"),
 				cli.Bool("no-connect", "Do not make an active connection (default)"),
-				cli.Str("mode", "Attach mode: rw, ro or null (microversion 3.54)"),
+				cli.Str("mode", "Attach mode: rw, ro or null"),
 			}, connFlags),
 			Excl: [][]string{{"connect", "no-connect"}, {"multipath", "no-multipath"}},
 			Run:  needMV("3.27", "volume attachment create", attachmentCreate),
@@ -63,6 +65,7 @@ func init() {
 				cli.Bool("all-projects", "Include all projects (admin only)"),
 				cli.Str("volume-id", "Filter by volume (ID)"),
 				cli.Str("status", "Filter by status"),
+				cli.Bool("long", "List more fields"),
 			}, pageFlags),
 			Run: needMV("3.27", "volume attachment list", func(c *cli.Ctx) error {
 				q := url.Values{}
@@ -72,11 +75,17 @@ func init() {
 				}
 				setQuery(c, q, "volume-id", "volume_id")
 				setQuery(c, q, "status", "status")
-				items, err := list(c, "/attachments", "attachments", q)
+				path := "/attachments"
+				cols := cli.Cols("ID", "id", "Volume ID", "volume_id", "Server ID", "instance", "Status", "status")
+				if c.Bool("long") {
+					path += "/detail"
+					cols = append(cols, cli.Cols("Attach Mode", "attach_mode", "Attached At", "attached_at", "Detached At", "detached_at")...)
+				}
+				items, err := list(c, path, "attachments", q)
 				if err != nil {
 					return err
 				}
-				return c.PrintList(items, cli.Cols("ID", "id", "Volume ID", "volume_id", "Server ID", "instance", "Status", "status"))
+				return c.PrintList(items, cols)
 			}),
 		},
 		cli.Cmd{
@@ -107,7 +116,7 @@ func init() {
 			Args:  []cli.Arg{cli.Pos("transfer-request", "Volume transfer request (ID)")},
 			Flags: []cli.Flag{cli.Str("auth-key", "Authentication key of the transfer request").Req()},
 			Run: func(c *cli.Ctx) error {
-				m, err := c.Post(svc, transferRes(c).Path+"/"+url.PathEscape(c.Arg("transfer-request"))+"/accept", M{"accept": M{"auth_key": c.Str("auth-key")}})
+				m, err := c.Post(svc, resTransfer.Path+"/"+url.PathEscape(c.Arg("transfer-request"))+"/accept", M{"accept": M{"auth_key": c.Str("auth-key")}})
 				if err != nil {
 					return err
 				}
@@ -119,8 +128,8 @@ func init() {
 			Args: []cli.Arg{cli.Pos("volume", "Volume to transfer (name or ID)")},
 			Flags: []cli.Flag{
 				cli.Str("name", "Transfer request name"),
-				cli.Bool("snapshots", "Transfer the volume with its snapshots (default) (microversion 3.55)"),
-				cli.Bool("no-snapshots", "Transfer the volume without its snapshots (microversion 3.55)"),
+				cli.Bool("snapshots", "Transfer the volume with its snapshots (default)"),
+				cli.Bool("no-snapshots", "Transfer the volume without its snapshots"),
 			},
 			Excl: [][]string{{"snapshots", "no-snapshots"}},
 			Run: func(c *cli.Ctx) error {
@@ -131,12 +140,9 @@ func init() {
 				t := M{"volume_id": vid}
 				setStr(c, t, "name", "name")
 				if c.Bool("snapshots") || c.Bool("no-snapshots") {
-					if err := c.RequireMV(svc, "3.55", "--snapshots and --no-snapshots"); err != nil {
-						return err
-					}
 					t["no_snapshots"] = c.Bool("no-snapshots")
 				}
-				m, err := c.Post(svc, transferRes(c).Path, M{"transfer": t})
+				m, err := c.Post(svc, resTransfer.Path, M{"transfer": t})
 				if err != nil {
 					return err
 				}
@@ -145,22 +151,28 @@ func init() {
 		},
 		cli.Cmd{Name: "volume transfer request delete", Help: "Delete volume transfer requests",
 			Args: []cli.Arg{cli.PosMany("transfer-request", "Volume transfer request (name or ID)")},
-			Run:  func(c *cli.Ctx) error { return c.DeleteAll(transferRes(c), c.Args("transfer-request")) }},
+			Run:  func(c *cli.Ctx) error { return c.DeleteAll(resTransfer, c.Args("transfer-request")) }},
 		cli.Cmd{
 			Name: "volume transfer request list", Help: "List volume transfer requests", Out: cli.OutList,
-			Flags: []cli.Flag{cli.Bool("all-projects", "Include all projects (admin only)")},
+			Flags: []cli.Flag{cli.Bool("all-projects", "Include all projects (admin only)"), cli.Bool("long", "List more fields")},
 			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				allProjects(c, q)
-				items, err := c.GetAll(svc, transferRes(c).Path, "transfers", q)
+				path := resTransfer.Path
+				cols := cli.Cols("ID", "id", "Name", "name", "Volume", "volume_id")
+				if c.Bool("long") {
+					path += "/detail"
+					cols = append(cols, cli.Col{Title: "Created At", Key: "created_at"})
+				}
+				items, err := c.GetAll(svc, path, "transfers", q)
 				if err != nil {
 					return err
 				}
-				return c.PrintList(items, cli.Cols("ID", "id", "Name", "name", "Volume", "volume_id"))
+				return c.PrintList(items, cols)
 			},
 		},
 		cli.Cmd{Name: "volume transfer request show", Help: "Show volume transfer request details", Out: cli.OutShow, Args: tr,
-			Run: func(c *cli.Ctx) error { return show(transferRes(c), "transfer-request")(c) }},
+			Run: func(c *cli.Ctx) error { return show(resTransfer, "transfer-request")(c) }},
 
 		cli.Cmd{
 			Name: "volume service list", Help: "List volume services", Out: cli.OutList,
@@ -178,12 +190,7 @@ func init() {
 					return err
 				}
 				cols := cli.Cols("Binary", "binary", "Host", "host", "Zone", "zone", "Status", "status", "State", "state", "Updated At", "updated_at")
-				if c.MVAtLeast(svc, "3.7") {
-					cols = append(cols, cli.Col{Title: "Cluster", Key: "cluster"})
-				}
-				if c.MVAtLeast(svc, "3.49") {
-					cols = append(cols, cli.Col{Title: "Backend State", Key: "backend_state"})
-				}
+				cols = append(cols, cli.Col{Title: "Cluster", Key: "cluster"}, cli.Col{Title: "Backend State", Key: "backend_state"})
 				if c.Bool("long") {
 					cols = append(cols, cli.Col{Title: "Disabled Reason", Key: "disabled_reason"})
 				}
@@ -467,8 +474,8 @@ func init() {
 					return err
 				}
 				var rows []M
-				for key, st := range map[string]string{"cleaning": "Cleaning", "unavailable": "Unavailable"} {
-					for _, s := range cli.Maps(m[key]) {
+				for _, st := range []string{"Cleaning", "Unavailable"} {
+					for _, s := range cli.Maps(m[strings.ToLower(st)]) {
 						s["status"] = st
 						rows = append(rows, s)
 					}
@@ -484,7 +491,7 @@ func manageable(kind, plural string) cli.Cmd {
 		Name: "block storage " + kind + " manageable list", Help: "List manageable " + plural, Out: cli.OutList,
 		Args: []cli.Arg{cli.PosOpt("host", "Host of the "+plural+" (host@backend-name#pool)")},
 		Flags: []cli.Flag{
-			cli.Str("cluster", "Cluster of the "+plural+" (cluster@backend-name#pool) (microversion 3.17)"),
+			cli.Str("cluster", "Cluster of the "+plural+" (cluster@backend-name#pool)"),
 			cli.Bool("long", "List more fields"),
 			cli.Str("marker", "Start listing after this reference"),
 			cli.Int("limit", "Maximum number of entries to return"),
@@ -500,9 +507,6 @@ func manageable(kind, plural string) cli.Cmd {
 				q.Set("host", h)
 			}
 			if c.Has("cluster") {
-				if err := c.RequireMV(svc, "3.17", "--cluster"); err != nil {
-					return err
-				}
 				q.Set("cluster", c.Str("cluster"))
 			}
 			for _, k := range []string{"marker", "limit", "offset", "sort"} {
@@ -556,9 +560,6 @@ func attachmentCreate(c *cli.Ctx) error {
 	}
 	a := M{"volume_uuid": vid, "instance_uuid": sid, "connector": conn}
 	if c.Has("mode") {
-		if err := c.RequireMV(svc, "3.54", "--mode"); err != nil {
-			return err
-		}
 		a["mode"] = c.Str("mode")
 	}
 	m, err := c.Post(svc, "/attachments", M{"attachment": a})

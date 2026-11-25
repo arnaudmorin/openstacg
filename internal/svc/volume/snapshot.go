@@ -67,6 +67,8 @@ func init() {
 				cli.Bool("no-property", "Remove all properties (with --property: replace them)"),
 				cli.KV("property", "Property to set (repeatable)"),
 				cli.Str("state", "Reset the snapshot state (admin only)").OneOf(snapStates...),
+				cli.Str("update-status", "Update the status of a creating or deleting snapshot").OneOf(snapStates...),
+				cli.Str("progress", "Progress of the snapshot, e.g. 50% (with --update-status)"),
 			},
 			Run: snapshotSet,
 		},
@@ -99,8 +101,8 @@ func init() {
 				cli.Bool("force", "Back up an in-use volume"),
 				cli.Bool("incremental", "Perform an incremental backup"),
 				cli.Bool("no-incremental", "Perform a full backup (default)"),
-				cli.KV("property", "Property to set (repeatable) (microversion 3.43)"),
-				cli.Str("availability-zone", "Availability zone of the backup (microversion 3.51)"),
+				cli.KV("property", "Property to set (repeatable)"),
+				cli.Str("availability-zone", "Availability zone of the backup"),
 			},
 			Excl: [][]string{{"incremental", "no-incremental"}},
 			Run:  backupCreate,
@@ -130,7 +132,7 @@ func init() {
 				cli.Str("status", "Filter by status").OneOf("creating", "available", "deleting", "error", "restoring", "error_restoring"),
 				cli.Str("volume", "Filter by volume (name or ID)"),
 				cli.Bool("all-projects", "Include all projects (admin only)"),
-			}, pageFlags),
+			}, projectFlags, pageFlags),
 			Run: backupList,
 		},
 		cli.Cmd{
@@ -172,11 +174,11 @@ func init() {
 			Name: "volume backup set", Help: "Set volume backup properties",
 			Args: []cli.Arg{cli.Pos("backup", "Backup (name or ID)")},
 			Flags: []cli.Flag{
-				cli.Str("name", "New name (microversion 3.9)"),
-				cli.Str("description", "New description (microversion 3.9)"),
+				cli.Str("name", "New name"),
+				cli.Str("description", "New description"),
 				cli.Str("state", "Reset the backup state (admin only)").OneOf("available", "error"),
-				cli.Bool("no-property", "Remove all properties (with --property: replace them) (microversion 3.43)"),
-				cli.KV("property", "Property to set (repeatable) (microversion 3.43)"),
+				cli.Bool("no-property", "Remove all properties (with --property: replace them)"),
+				cli.KV("property", "Property to set (repeatable)"),
 			},
 			Run: backupSet,
 		},
@@ -258,6 +260,9 @@ func snapshotList(c *cli.Ctx) error {
 }
 
 func snapshotSet(c *cli.Ctx) error {
+	if c.Has("progress") && !c.Has("update-status") {
+		return cli.Errorf("--progress requires --update-status")
+	}
 	id, err := c.FindID(resSnapshot, c.Arg("snapshot"))
 	if err != nil {
 		return err
@@ -276,6 +281,11 @@ func snapshotSet(c *cli.Ctx) error {
 	}
 	if c.Has("state") {
 		s.do("reset state", action(c, "/snapshots", id, M{"os-reset_status": M{"status": c.Str("state")}}))
+	}
+	if c.Has("update-status") {
+		u := M{"status": c.Str("update-status")}
+		setStr(c, u, "progress", "progress")
+		s.do("update status", action(c, "/snapshots", id, M{"os-update_snapshot_status": u}))
 	}
 	upd := M{}
 	setStr(c, upd, "name", "name")
@@ -308,15 +318,9 @@ func backupCreate(c *cli.Ctx) error {
 		}
 	}
 	if p := c.KVAny("property"); p != nil {
-		if err := c.RequireMV(svc, "3.43", "--property"); err != nil {
-			return err
-		}
 		b["metadata"] = p
 	}
 	if c.Has("availability-zone") {
-		if err := c.RequireMV(svc, "3.51", "--availability-zone"); err != nil {
-			return err
-		}
 		b["availability_zone"] = c.Str("availability-zone")
 	}
 	m, err := c.Post(svc, "/backups", M{"backup": b})
@@ -329,6 +333,9 @@ func backupCreate(c *cli.Ctx) error {
 func backupList(c *cli.Ctx) error {
 	q := url.Values{}
 	allProjects(c, q)
+	if err := projectQuery(c, q); err != nil {
+		return err
+	}
 	setQuery(c, q, "name", "name")
 	setQuery(c, q, "status", "status")
 	if c.Has("volume") {
@@ -383,17 +390,7 @@ func backupSet(c *cli.Ctx) error {
 	upd := M{}
 	setStr(c, upd, "name", "name")
 	setStr(c, upd, "description", "description")
-	if len(upd) > 0 {
-		if err := c.RequireMV(svc, "3.9", "--name and --description"); err != nil {
-			return err
-		}
-	}
 	props := c.Has("property") || c.Bool("no-property")
-	if props {
-		if err := c.RequireMV(svc, "3.43", "--property and --no-property"); err != nil {
-			return err
-		}
-	}
 	var id string
 	var err error
 	if props && !c.Bool("no-property") {

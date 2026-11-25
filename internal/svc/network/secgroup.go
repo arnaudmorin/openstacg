@@ -88,7 +88,7 @@ func init() {
 		cli.Cmd{
 			Name: "security group rule list", Help: "List security group rules", Out: cli.OutList,
 			Args:  []cli.Arg{cli.PosOpt("group", "List the rules of this security group (name or ID)")},
-			Flags: join(ruleFilters, projectFlags),
+			Flags: join(ruleFilters, projectFlags, []cli.Flag{cli.Bool("long", "Accepted for compatibility, no effect")}),
 			Excl:  [][]string{{"ingress", "egress"}},
 			Run:   sgRuleList,
 		},

@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	tag := cli.Str("tag", "Tag for the attached interface (2.49)")
+	tag := cli.Str("tag", "Tag for the attached interface")
 	cli.Register("compute",
 		cli.Cmd{
 			Name: "server add fixed ip", Help: "Add a fixed IP address to server", Out: cli.OutShow,
@@ -92,9 +92,9 @@ func init() {
 			Args: []cli.Arg{srvArg, cli.Pos("volume", "Volume (name or ID)")},
 			Flags: []cli.Flag{
 				cli.Str("device", "Device name inside the server (e.g. /dev/vdb)"),
-				cli.Str("tag", "Tag for the attached volume (2.49)"),
-				cli.Bool("enable-delete-on-termination", "Delete the volume with the server (2.79)"),
-				cli.Bool("disable-delete-on-termination", "Do not delete the volume with the server (2.79)"),
+				cli.Str("tag", "Tag for the attached volume"),
+				cli.Bool("enable-delete-on-termination", "Delete the volume with the server"),
+				cli.Bool("disable-delete-on-termination", "Do not delete the volume with the server"),
 			},
 			Excl: [][]string{{"enable-delete-on-termination", "disable-delete-on-termination"}},
 			Run:  srvAddVolume,
@@ -148,9 +148,6 @@ func srvAddInterface(c *cli.Ctx, kind string, show bool) error {
 		body["fixed_ips"] = []any{M{"ip_address": c.Str("fixed-ip-address")}}
 	}
 	if c.Has("tag") {
-		if err := c.RequireMV(svc, "2.49", "--tag"); err != nil {
-			return err
-		}
 		body["tag"] = c.Str("tag")
 	}
 	r, err := c.Post(svc, "/servers/"+id+"/os-interface", M{"interfaceAttachment": body})
@@ -273,20 +270,20 @@ func srvAddVolume(c *cli.Ctx) error {
 		body["device"] = c.Str("device")
 	}
 	if c.Has("tag") {
-		if err := c.RequireMV(svc, "2.49", "--tag"); err != nil {
-			return err
-		}
 		body["tag"] = c.Str("tag")
 	}
 	if c.Bool("enable-delete-on-termination") || c.Bool("disable-delete-on-termination") {
-		if err := c.RequireMV(svc, "2.79", "--enable/disable-delete-on-termination"); err != nil {
-			return err
-		}
 		body["delete_on_termination"] = c.Bool("enable-delete-on-termination")
 	}
 	r, err := c.Post(svc, "/servers/"+id+"/os-volume_attachments", M{"volumeAttachment": body})
 	if err != nil {
 		return err
+	}
+	if _, ok := r["volumeAttachment"]; !ok {
+		// 2.101+ returns 202 without a body
+		if r, err = c.Get(svc, "/servers/"+id+"/os-volume_attachments/"+vid, nil); err != nil {
+			return err
+		}
 	}
 	return c.PrintObj(cli.Sub(r, "volumeAttachment"))
 }

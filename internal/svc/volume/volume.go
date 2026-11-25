@@ -20,7 +20,7 @@ func init() {
 				cli.Str("image", "Use this image as source (name or ID)"),
 				cli.Str("snapshot", "Use this snapshot as source (name or ID)"),
 				cli.Str("source", "Volume to clone (name or ID)"),
-				cli.Str("backup", "Restore this backup to the volume (name or ID) (microversion 3.47)"),
+				cli.Str("backup", "Restore this backup to the volume (name or ID)"),
 				cli.KV("remote-source", "Attribute of an existing backend volume to manage (admin only) (repeatable)"),
 				cli.Str("description", "Volume description"),
 				cli.Str("availability-zone", "Availability zone"),
@@ -32,7 +32,7 @@ func init() {
 				cli.Bool("read-only", "Set the volume to read-only access mode"),
 				cli.Bool("read-write", "Set the volume to read-write access mode (default)"),
 				cli.Str("host", "Host of the volume to manage (host@backend#pool), with --remote-source"),
-				cli.Str("cluster", "Cluster of the volume to manage (cluster@backend#pool), with --remote-source (microversion 3.16)"),
+				cli.Str("cluster", "Cluster of the volume to manage (cluster@backend#pool), with --remote-source"),
 			},
 			Excl: [][]string{{"image", "snapshot", "source", "backup", "remote-source"}, {"bootable", "non-bootable"},
 				{"read-only", "read-write"}, {"host", "cluster"}},
@@ -43,10 +43,11 @@ func init() {
 			Args: []cli.Arg{cli.PosMany("volume", "Volume (name or ID)")},
 			Flags: []cli.Flag{
 				cli.Bool("force", "Force the removal regardless of state"),
-				cli.Bool("purge", "Remove the volume snapshots too"),
+				cli.Bool("cascade", "Remove the volume snapshots too"),
+				cli.Bool("purge", "Alias for --cascade"),
 				cli.Bool("remote", "Unmanage the volume instead of deleting it"),
 			},
-			Excl: [][]string{{"force", "purge", "remote"}},
+			Excl: [][]string{{"force", "cascade", "purge", "remote"}},
 			Run:  volumeDelete,
 		},
 		cli.Cmd{
@@ -99,9 +100,14 @@ func init() {
 				cli.Bool("non-bootable", "Mark the volume as non-bootable"),
 				cli.Bool("read-only", "Set the volume to read-only access mode"),
 				cli.Bool("read-write", "Set the volume to read-write access mode"),
+				cli.Bool("reserve", "Reserve the volume for an attach (available to attaching)"),
+				cli.Bool("unreserve", "Cancel a reservation (attaching to available)"),
+				cli.Bool("begin-detaching", "Start a detach (in-use to detaching)"),
+				cli.Bool("roll-detaching", "Cancel a detach (detaching to in-use)"),
 			},
-			Excl: [][]string{{"attached", "detached"}, {"bootable", "non-bootable"}, {"read-only", "read-write"}},
-			Run:  volumeSet,
+			Excl: [][]string{{"attached", "detached"}, {"bootable", "non-bootable"}, {"read-only", "read-write"},
+				{"reserve", "unreserve", "begin-detaching", "roll-detaching"}},
+			Run: volumeSet,
 		},
 		cli.Cmd{Name: "volume show", Help: "Show volume details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("volume", "Volume (name or ID)")}, Run: show(resVolume, "volume")},
 		cli.Cmd{
@@ -180,9 +186,6 @@ func volumeCreate(c *cli.Ctx) error {
 		v["ref"] = c.KVAny("remote-source")
 		setStr(c, v, "host", "host")
 		if c.Has("cluster") {
-			if err := c.RequireMV(svc, "3.16", "--cluster"); err != nil {
-				return err
-			}
 			v["cluster"] = c.Str("cluster")
 		}
 		setBool(c, v, "bootable", "non-bootable", "bootable")
@@ -206,9 +209,6 @@ func volumeCreate(c *cli.Ctx) error {
 	ref("image", "imageRef", resImage)
 	ref("consistency-group", "consistencygroup_id", resCG)
 	if c.Has("backup") {
-		if err := c.RequireMV(svc, "3.47", "--backup"); err != nil {
-			return err
-		}
 		ref("backup", "backup_id", resBackup)
 	}
 	if err != nil {
@@ -273,7 +273,7 @@ func volumeDelete(c *cli.Ctx) error {
 			return action(c, "/volumes", id, M{"os-force_delete": nil})
 		}
 		q := url.Values{}
-		if c.Bool("purge") {
+		if c.Bool("cascade") || c.Bool("purge") {
 			q.Set("cascade", "true")
 		}
 		_, err = c.Do(svc, cloud.Req{Method: "DELETE", URL: "/volumes/" + id, Query: q})
@@ -356,6 +356,11 @@ func volumeSet(c *cli.Ctx) error {
 	}
 	if c.Bool("read-only") || c.Bool("read-write") {
 		act("set read-only", M{"os-update_readonly_flag": M{"readonly": c.Bool("read-only")}})
+	}
+	for _, f := range []string{"reserve", "unreserve", "begin-detaching", "roll-detaching"} {
+		if c.Bool(f) {
+			act(f, M{"os-" + strings.ReplaceAll(f, "-", "_"): nil})
+		}
 	}
 	if c.Has("type") {
 		policy := c.Str("migration-policy")

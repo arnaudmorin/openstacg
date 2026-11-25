@@ -201,6 +201,7 @@ func init() {
 				cli.Str("description", "Floating IP description"),
 				cli.Str("dns-domain", "DNS domain"),
 				cli.Str("dns-name", "DNS name"),
+				cli.Str("router", "Router hosting the floating IP (name or ID)"),
 			}, projectFlags, tagSetFlags("floating IP")),
 			Run: fipCreate,
 		},
@@ -226,6 +227,7 @@ func init() {
 				cli.Str("description", "New description"),
 				cli.Str("qos-policy", "QoS policy (name or ID)"),
 				cli.Bool("no-qos-policy", "Remove the QoS policy"),
+				cli.Str("router", "Router hosting the floating IP (name or ID)"),
 			}, tagSetFlags("floating IP")),
 			Excl: [][]string{{"qos-policy", "no-qos-policy"}},
 			Run:  fipSet,
@@ -455,7 +457,7 @@ func fipAttrs(c *cli.Ctx) (M, error) {
 	for flag, x := range map[string]struct {
 		r   cli.Res
 		key string
-	}{"subnet": {resSubnet, "subnet_id"}, "port": {resPort, "port_id"}, "qos-policy": {resQoSPolicy, "qos_policy_id"}} {
+	}{"subnet": {resSubnet, "subnet_id"}, "port": {resPort, "port_id"}, "qos-policy": {resQoSPolicy, "qos_policy_id"}, "router": {resRouter, "router_id"}} {
 		if v := c.Str(flag); v != "" {
 			if attrs[x.key], err = c.FindID(x.r, v); err != nil {
 				return nil, err

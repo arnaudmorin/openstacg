@@ -39,8 +39,12 @@ func init() {
 		cli.Bool("enable-port-security", "Enable port security"),
 		cli.Bool("disable-port-security", "Disable port security"),
 		cli.List("allowed-address", "Allowed address pair (repeatable)").Meta("ip-address=<ip>[,mac-address=<mac>]"),
+		cli.Str("pvlan-type", "Private VLAN type of the port (pvlan extension)").OneOf("promiscuous", "isolated", "community"),
+		cli.Str("pvlan-community", "Private VLAN community (with --pvlan-type community)"),
+		cli.Bool("enable-mac-learning", "Enable MAC learning (mac-learning extension)"),
+		cli.Bool("disable-mac-learning", "Disable MAC learning"),
 	}
-	excl := [][]string{{"numa-policy-required", "numa-policy-preferred", "numa-policy-socket", "numa-policy-legacy"},
+	excl := [][]string{{"enable-mac-learning", "disable-mac-learning"}, {"numa-policy-required", "numa-policy-preferred", "numa-policy-socket", "numa-policy-legacy"},
 		{"trusted", "not-trusted"}, {"enable", "disable"}, {"enable-port-security", "disable-port-security"},
 		{"enable-uplink-status-propagation", "disable-uplink-status-propagation"}}
 	port := []cli.Arg{cli.Pos("port", "Port (name or ID)")}
@@ -75,8 +79,14 @@ func init() {
 				cli.Str("status", "Filter by status").OneOf("ACTIVE", "BUILD", "DOWN", "ERROR"),
 				cli.List("security-group", "Filter by security group (name or ID, repeatable)"),
 				cli.List("fixed-ip", "Filter by fixed IP (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>,ip-substring=<str>"),
+				cli.Str("pvlan-type", "Filter by private VLAN type").OneOf("promiscuous", "isolated", "community"),
+				cli.Str("pvlan-community", "Filter by private VLAN community"),
+				cli.Bool("pvlan", "List ports having a private VLAN type"),
+				cli.Bool("no-pvlan", "List ports without private VLAN type"),
+				cli.Bool("mac-learning", "List ports with MAC learning enabled"),
+				cli.Bool("no-mac-learning", "List ports with MAC learning disabled"),
 			}, projectFlags, tagFilterFlags("port")),
-			Excl: [][]string{{"router", "server", "device-id"}},
+			Excl: [][]string{{"router", "server", "device-id"}, {"mac-learning", "no-mac-learning"}, {"pvlan", "no-pvlan"}},
 			Run:  portList,
 		},
 		cli.Cmd{
@@ -107,6 +117,7 @@ func init() {
 				cli.Bool("hints", "Clear the hints"),
 				cli.Bool("device", "Clear the device ID"),
 				cli.Bool("device-owner", "Clear the device owner"),
+				cli.Bool("pvlan-community", "Clear the private VLAN community"),
 			}, tagUnsetFlags("port")),
 			Excl: [][]string{{"tag", "all-tag"}},
 			Run:  portUnset,
@@ -119,13 +130,15 @@ func portAttrs(c *cli.Ctx) (M, error) {
 	for flag, key := range map[string]string{"name": "name", "description": "description", "device": "device_id",
 		"device-owner": "device_owner", "mac-address": "mac_address", "vnic-type": "binding:vnic_type",
 		"host": "binding:host_id", "dns-domain": "dns_domain", "dns-name": "dns_name", "device-profile": "device_profile",
-		"hardware-offload-type": "hardware_offload_type", "data-plane-status": "data_plane_status"} {
+		"hardware-offload-type": "hardware_offload_type", "data-plane-status": "data_plane_status",
+		"pvlan-type": "pvlan_type", "pvlan-community": "pvlan_community"} {
 		setStr(c, attrs, flag, key)
 	}
 	setBool(c, attrs, "enable", "disable", "admin_state_up")
 	setBool(c, attrs, "enable-port-security", "disable-port-security", "port_security_enabled")
 	setBool(c, attrs, "enable-uplink-status-propagation", "disable-uplink-status-propagation", "propagate_uplink_status")
 	setBool(c, attrs, "trusted", "not-trusted", "trusted")
+	setBool(c, attrs, "enable-mac-learning", "disable-mac-learning", "mac_learning_enabled")
 	for _, p := range []string{"required", "preferred", "socket", "legacy"} {
 		if c.Bool("numa-policy-" + p) {
 			attrs["numa_affinity_policy"] = p
@@ -310,11 +323,13 @@ func portList(c *cli.Ctx) error {
 	}
 	q := url.Values{}
 	for flag, key := range map[string]string{"name": "name", "device-owner": "device_owner", "device-id": "device_id",
-		"host": "binding:host_id", "mac-address": "mac_address", "status": "status"} {
+		"host": "binding:host_id", "mac-address": "mac_address", "status": "status", "pvlan-type": "pvlan_type",
+		"pvlan-community": "pvlan_community"} {
 		if v := c.Str(flag); v != "" {
 			q.Set(key, v)
 		}
 	}
+	boolQuery(c, q, "mac-learning", "no-mac-learning", "mac_learning_enabled")
 	for flag, r := range map[string]cli.Res{"router": resRouter, "server": prtServer, "network": resNetwork} {
 		if v := c.Str(flag); v != "" {
 			id, err := c.FindID(r, v)
@@ -362,10 +377,23 @@ func portList(c *cli.Ctx) error {
 		q.Set("project_id", id)
 	}
 	tagFilters(c, q)
+	pvlan := c.Bool("pvlan") || c.Bool("no-pvlan") || c.Has("pvlan-type") || c.Has("pvlan-community")
+	if pvlan {
+		cols = append(cols, cli.Cols("PVLAN Type", "pvlan_type", "PVLAN Community", "pvlan_community")...)
+	}
 	fields(q, cols)
 	items, err := c.GetAll(svc, "/ports", "ports", q)
 	if err != nil {
 		return err
+	}
+	if c.Bool("pvlan") || c.Bool("no-pvlan") {
+		var out []M
+		for _, p := range items {
+			if (p["pvlan_type"] != nil) == c.Bool("pvlan") {
+				out = append(out, p)
+			}
+		}
+		items = out
 	}
 	return c.PrintList(items, cols)
 }
@@ -486,7 +514,7 @@ func portUnset(c *cli.Ctx) error {
 		attrs["binding:profile"] = p
 	}
 	for flag, key := range map[string]string{"qos-policy": "qos_policy_id", "data-plane-status": "data_plane_status",
-		"numa-policy": "numa_affinity_policy", "host": "binding:host_id", "hints": "hints"} {
+		"numa-policy": "numa_affinity_policy", "host": "binding:host_id", "hints": "hints", "pvlan-community": "pvlan_community"} {
 		if c.Bool(flag) {
 			attrs[key] = nil
 		}

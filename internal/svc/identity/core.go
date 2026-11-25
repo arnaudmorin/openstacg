@@ -162,8 +162,63 @@ func init() {
 			Run:  projectSet,
 		},
 		cli.Cmd{
-			Name: "project show", Help: "Show project details", Out: cli.OutShow,
+			Name: "project unset", Help: "Unset project properties",
 			Args: []cli.Arg{cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("domain", "Domain owning the project (name or ID)"),
+				cli.List("property", "Extra property to unset (repeatable)").Meta("<key>").Req(),
+			},
+			Run: func(c *cli.Ctx) error {
+				id, err := c.ProjectID(c.Arg("project"), c.Str("domain"))
+				if err != nil {
+					return err
+				}
+				attrs := M{}
+				for _, k := range c.List("property") {
+					attrs[k] = nil
+				}
+				_, err = patch(c, resProject, id, attrs)
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "project contains tag", Help: "Check that a project has a tag (exit 1 if not)",
+			Args:  []cli.Arg{cli.Pos("project", "Project (name or ID)"), cli.Pos("tag", "Tag")},
+			Flags: []cli.Flag{cli.Str("domain", "Domain owning the project (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				id, err := c.ProjectID(c.Arg("project"), c.Str("domain"))
+				if err != nil {
+					return err
+				}
+				return check(c, "/projects/"+url.PathEscape(id)+"/tags/"+url.PathEscape(c.Arg("tag")), "GET",
+					c.Arg("project")+" has tag "+c.Arg("tag"), c.Arg("project")+" has no tag "+c.Arg("tag"))
+			},
+		},
+		cli.Cmd{
+			Name: "project tag list", Help: "List the tags of a project", Out: cli.OutList,
+			Args:  []cli.Arg{cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{cli.Str("domain", "Domain owning the project (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				id, err := c.ProjectID(c.Arg("project"), c.Str("domain"))
+				if err != nil {
+					return err
+				}
+				m, err := c.Get(svc, "/projects/"+url.PathEscape(id)+"/tags", nil)
+				if err != nil {
+					return err
+				}
+				var rows []M
+				if tags, ok := m["tags"].([]any); ok {
+					for _, t := range tags {
+						rows = append(rows, M{"tag": t})
+					}
+				}
+				return c.PrintList(rows, cli.Cols("Tag", "tag"))
+			},
+		},
+		cli.Cmd{
+			Name: "project show", Help: "Show project details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.PosOpt("project", "Project (name or ID, default: the project of the token)")},
 			Flags: []cli.Flag{
 				cli.Str("domain", "Domain owning the project (name or ID)"),
 				cli.Bool("parents", "Show the IDs of the project parents"),
@@ -435,16 +490,20 @@ func projectSet(c *cli.Ctx) error {
 	}
 	attrs := projectAttrs(c)
 	add := uniq(c.List("tag"))
-	if c.Bool("clear-tags") {
-		attrs["tags"] = append([]string{}, add...)
-		add = nil
-	}
 	if len(attrs) > 0 {
 		if _, err := patch(c, resProject, id, attrs); err != nil {
 			return err
 		}
 	}
 	base := "/projects/" + url.PathEscape(id) + "/tags/"
+	if c.Bool("clear-tags") {
+		if len(add) > 0 {
+			_, err = c.Put(svc, strings.TrimSuffix(base, "/"), M{"tags": add})
+		} else {
+			err = c.Delete(svc, strings.TrimSuffix(base, "/"))
+		}
+		return err
+	}
 	for _, t := range add {
 		if _, err := c.Put(svc, base+url.PathEscape(t), nil); err != nil {
 			return err
@@ -460,6 +519,15 @@ func projectSet(c *cli.Ctx) error {
 
 func projectShow(c *cli.Ctx) error {
 	ref, domain := c.Arg("project"), c.Str("domain")
+	if ref == "" {
+		s, err := c.Session()
+		if err != nil {
+			return err
+		}
+		if ref = s.ProjectID(); ref == "" {
+			return cli.Errorf("the token is not scoped to a project, give a project")
+		}
+	}
 	if !c.Bool("parents") && !c.Bool("children") {
 		o, err := findProject(c, ref, domain)
 		if err != nil {
@@ -712,15 +780,8 @@ func groupContainsUser(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	r, err := c.Do(svc, cloud.Req{Method: "HEAD", URL: "/groups/" + url.PathEscape(gid) + "/users/" + url.PathEscape(uid), OK: []int{200, 204, 404}})
-	if err != nil {
-		return err
-	}
-	if r.Status == 404 {
-		return &cli.ExitError{Code: 1, Msg: fmt.Sprintf("%s not in group %s", c.Arg("user"), c.Arg("group"))}
-	}
-	fmt.Fprintf(c.Out, "%s in group %s\n", c.Arg("user"), c.Arg("group"))
-	return nil
+	return check(c, "/groups/"+url.PathEscape(gid)+"/users/"+url.PathEscape(uid), "HEAD",
+		fmt.Sprintf("%s in group %s", c.Arg("user"), c.Arg("group")), fmt.Sprintf("%s not in group %s", c.Arg("user"), c.Arg("group")))
 }
 
 func groupCreate(c *cli.Ctx) error {

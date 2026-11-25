@@ -30,7 +30,6 @@ type Session struct {
 	cached    bool
 	authURL   string
 	endpoints map[string]string
-	versions  map[string]string
 }
 
 type Timing struct {
@@ -103,7 +102,6 @@ func NewSession(cfg *Config, debug, cache bool) (*Session, error) {
 		Debug:     debug,
 		Cache:     cache,
 		endpoints: map[string]string{},
-		versions:  map[string]string{},
 	}, nil
 }
 

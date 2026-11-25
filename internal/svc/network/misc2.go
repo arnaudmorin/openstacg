@@ -83,9 +83,12 @@ func init() {
 		},
 		cli.Cmd{
 			Name: "network agent add router", Help: "Add a router to an L3 agent",
-			Args:  []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("router", "Router (name or ID)")},
-			Flags: []cli.Flag{cli.Bool("l3", "L3 agent (default, the only supported type)")},
-			Run:   func(c *cli.Ctx) error { return m2AgentHost(c, resRouter, "router", "l3-routers", true) },
+			Args: []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("router", "Router (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Bool("l3", "L3 agent (default, the only supported type)"),
+				cli.Int("ha-chassis-priority", "HA chassis priority, 0-32767 (ML2/OVN L3 agents only)"),
+			},
+			Run: func(c *cli.Ctx) error { return m2AgentHost(c, resRouter, "router", "l3-routers", true) },
 		},
 		cli.Cmd{
 			Name: "network agent remove router", Help: "Remove a router from an L3 agent",
@@ -138,6 +141,7 @@ func init() {
 				cli.Str("project", "Project (name or ID, default: current project)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
 				cli.Bool("check-resources", "Only validate the requirements, do not create the topology"),
+				cli.Bool("or-show", "Accepted for compatibility, the topology is always shown"),
 			},
 			Run: func(c *cli.Ctx) error {
 				path, err := m2TopologyPath(c)
@@ -314,7 +318,9 @@ func m2AgentHost(c *cli.Ctx, r cli.Res, arg, sub string, add bool) error {
 	}
 	path := "/agents/" + url.PathEscape(c.Arg("agent_id")) + "/" + sub
 	if add {
-		_, err = c.Post(svc, path, M{arg + "_id": id})
+		body := M{arg + "_id": id}
+		setInt(c, body, "ha-chassis-priority", "ha_chassis_priority")
+		_, err = c.Post(svc, path, body)
 		return err
 	}
 	return c.Delete(svc, path+"/"+id)

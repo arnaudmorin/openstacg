@@ -1,6 +1,7 @@
 package image
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -86,8 +87,13 @@ func registerExtra() {
 				cli.Str("marker", "List tasks after this one (ID)"),
 				cli.Str("type", "Filter by type, e.g. import or api_image_import"),
 				cli.Str("status", "Filter by status").OneOf("pending", "processing", "success", "failure"),
+				cli.Str("image", "Only list the tasks of this image (name or ID)"),
 			},
 			Run: func(c *cli.Ctx) error {
+				cols := cli.Cols("ID", "id", "Type", "type", "Status", "status", "Owner", "owner")
+				if c.Has("image") {
+					return imageTasks(c, cols)
+				}
 				q := url.Values{}
 				for _, k := range []string{"sort-key", "sort-dir", "marker", "type", "status"} {
 					if v := c.Str(k); v != "" {
@@ -103,8 +109,16 @@ func registerExtra() {
 				if err != nil {
 					return err
 				}
-				return c.PrintList(items, cli.Cols("ID", "id", "Type", "type", "Status", "status", "Owner", "owner"))
+				return c.PrintList(items, cols)
 			},
+		},
+		cli.Cmd{
+			Name: "image task create", Help: "Create an image task (admin only by default)", Out: cli.OutShow,
+			Flags: []cli.Flag{
+				cli.Str("type", "Task type, e.g. import").Req(),
+				cli.Str("input", "Task input as a JSON object, or @file").Meta("<json>").Req(),
+			},
+			Run: taskCreate,
 		},
 		cli.Cmd{
 			Name: "image task show", Help: "Show task details", Out: cli.OutShow,
@@ -182,6 +196,43 @@ func imageMember(c *cli.Ctx) (string, string, error) {
 	}
 	pid, err := c.ProjectID(c.Arg("project"), c.Str("project-domain"))
 	return id, pid, err
+}
+
+func imageTasks(c *cli.Ctx, cols []cli.Col) error {
+	for _, f := range []string{"sort-key", "sort-dir", "limit", "marker", "type", "status"} {
+		if c.Has(f) {
+			return cli.Errorf("--%s cannot be used with --image", f)
+		}
+	}
+	id, err := c.FindID(resImage, c.Str("image"))
+	if err != nil {
+		return err
+	}
+	m, err := c.Get(svc, "/images/"+id+"/tasks", nil)
+	if err != nil {
+		return err
+	}
+	return c.PrintList(cli.Maps(m["tasks"]), cols)
+}
+
+func taskCreate(c *cli.Ctx) error {
+	raw := []byte(c.Str("input"))
+	if fn, ok := strings.CutPrefix(c.Str("input"), "@"); ok {
+		b, err := cli.ReadFile(fn)
+		if err != nil {
+			return err
+		}
+		raw = b
+	}
+	var input M
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return cli.Errorf("--input: %v", err)
+	}
+	m, err := c.Post(svc, "/tasks", M{"type": c.Str("type"), "input": input})
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(m)
 }
 
 func cacheEach(method string) func(*cli.Ctx) error {

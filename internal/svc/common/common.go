@@ -274,9 +274,6 @@ func limitsShow(c *cli.Ctx) error {
 	if hasEndpoint(c, "compute") {
 		q := url.Values{}
 		if c.Bool("reserved") {
-			if c.MVAtLeast("compute", "2.57") {
-				c.UseMV("compute", "2.56")
-			}
 			q.Set("reserved", "1")
 		}
 		if pid != "" {
@@ -291,9 +288,6 @@ func limitsShow(c *cli.Ctx) error {
 	if hasEndpoint(c, "volume") {
 		q := url.Values{}
 		if pid != "" {
-			if !c.MVAtLeast("volume", "3.39") {
-				return c.RequireMV("volume", "3.39", "--project")
-			}
 			q.Set("project_id", pid)
 		}
 		m, err := c.Get("volume", "/limits", q)
@@ -437,9 +431,6 @@ func configurationShow(c *cli.Ctx) error {
 		if v != "" {
 			o[k] = v
 		}
-	}
-	for k, v := range cfg.APIVersions {
-		o[k+"_api_version"] = v
 	}
 	for k, v := range cfg.Endpoints {
 		o[k+"_endpoint_override"] = v

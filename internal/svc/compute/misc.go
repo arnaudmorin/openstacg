@@ -27,7 +27,7 @@ func init() {
 	cli.Register("compute",
 		cli.Cmd{
 			Name: "compute service delete", Help: "Delete compute services",
-			Args: []cli.Arg{cli.PosMany("service", "Compute service ID (UUID since microversion 2.53)")},
+			Args: []cli.Arg{cli.PosMany("service", "Compute service ID")},
 			Run: func(c *cli.Ctx) error {
 				return c.Each(c.Args("service"), "compute service", func(id string) error {
 					return c.Delete(svc, "/os-services/"+url.PathEscape(id))
@@ -44,7 +44,7 @@ func init() {
 			Run: csvcList,
 		},
 		cli.Cmd{
-			Name: "compute service set", Help: "Set compute service properties (microversion 2.53)",
+			Name: "compute service set", Help: "Set compute service properties",
 			Args: []cli.Arg{cli.Pos("host", "Host name"), cli.Pos("service", "Service binary, e.g. nova-compute")},
 			Flags: []cli.Flag{
 				cli.Bool("enable", "Enable the service"),
@@ -81,52 +81,18 @@ func init() {
 		},
 
 		cli.Cmd{
-			Name: "host list", Help: "List hosts (deprecated API, use 'compute service list')", Out: cli.OutList,
-			Flags: []cli.Flag{cli.Str("zone", "Only hosts in this availability zone")},
-			Run:   hostList,
-		},
-		cli.Cmd{
-			Name: "host set", Help: "Set host properties (deprecated API, use 'compute service set')",
-			Args: []cli.Arg{cli.Pos("host", "Host name")},
-			Flags: []cli.Flag{
-				cli.Bool("enable", "Enable the host"),
-				cli.Bool("disable", "Disable the host"),
-				cli.Bool("enable-maintenance", "Enable maintenance mode"),
-				cli.Bool("disable-maintenance", "Disable maintenance mode"),
-			},
-			Excl: [][]string{{"enable", "disable"}, {"enable-maintenance", "disable-maintenance"}},
-			Run:  hostSet,
-		},
-		cli.Cmd{
-			Name: "host show", Help: "Show host resources (deprecated API, use 'hypervisor show')", Out: cli.OutList,
-			Args: []cli.Arg{cli.Pos("host", "Host name")},
-			Run:  hostShow,
-		},
-
-		cli.Cmd{
 			Name: "hypervisor list", Help: "List hypervisors", Out: cli.OutList,
 			Flags: []cli.Flag{
 				cli.Str("matching", "Only hypervisors whose hostname contains this string"),
-				cli.Int("limit", "Maximum number of hypervisors to return (microversion 2.33)"),
-				cli.Str("marker", "Last hypervisor ID of the previous page (microversion 2.33)"),
-				cli.Bool("long", "List more fields (before microversion 2.88)"),
+				cli.Int("limit", "Maximum number of hypervisors to return"),
+				cli.Str("marker", "Last hypervisor ID of the previous page"),
+				cli.Bool("with-servers", "List the servers of each hypervisor"),
 			},
 			Excl: [][]string{{"matching", "limit"}, {"matching", "marker"}},
 			Run:  hvList,
 		},
 		cli.Cmd{Name: "hypervisor show", Help: "Show hypervisor details", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("hypervisor", "Hypervisor (hostname or ID)")}, Run: hvShow},
-		cli.Cmd{
-			Name: "hypervisor stats show", Help: "Show hypervisor statistics (deprecated API)", Out: cli.OutShow,
-			Run: func(c *cli.Ctx) error {
-				c.UseMV(svc, "2.1")
-				m, err := c.Get(svc, "/os-hypervisors/statistics", nil)
-				if err != nil {
-					return err
-				}
-				return c.PrintObj(cli.Sub(m, "hypervisor_statistics"))
-			},
-		},
 	)
 }
 
@@ -138,9 +104,7 @@ func csvcList(c *cli.Ctx) error {
 	cols := cli.Cols("ID", "id", "Binary", "binary", "Host", "host", "Zone", "zone", "Status", "status", "State", "state", "Updated At", "updated_at")
 	if c.Bool("long") {
 		cols = append(cols, cli.Cols("Disabled Reason", "disabled_reason")...)
-		if c.MVAtLeast(svc, "2.11") {
-			cols = append(cols, cli.Cols("Forced Down", "forced_down")...)
-		}
+		cols = append(cols, cli.Cols("Forced Down", "forced_down")...)
 	}
 	return c.PrintList(items, cols)
 }
@@ -164,9 +128,6 @@ func csvcSet(c *cli.Ctx) error {
 	}
 	if len(body) == 0 {
 		return nil
-	}
-	if err := c.RequireMV(svc, "2.53", c.Cmd.Name); err != nil {
-		return err
 	}
 	host, bin := c.Arg("host"), c.Arg("service")
 	items, err := c.GetAll(svc, "/os-services", "services", url.Values{"host": {host}, "binary": {bin}})
@@ -208,9 +169,6 @@ func conURL(c *cli.Ctx) error {
 			t = x
 		}
 	}
-	if err := c.RequireMV(svc, "2.6", c.Cmd.Name); err != nil {
-		return err
-	}
 	sid, err := c.FindID(resServer, c.Arg("server"))
 	if err != nil {
 		return err
@@ -222,53 +180,14 @@ func conURL(c *cli.Ctx) error {
 	return c.PrintObj(cli.Sub(m, "remote_console"))
 }
 
-func hostList(c *cli.Ctx) error {
-	c.UseMV(svc, "2.1")
-	m, err := c.Get(svc, "/os-hosts", cloud.Q("zone", c.Str("zone")))
-	if err != nil {
-		return err
-	}
-	return c.PrintList(cli.Maps(m["hosts"]), cli.Cols("Host Name", "host_name", "Service", "service", "Zone", "zone"))
-}
-
-func hostSet(c *cli.Ctx) error {
-	body := M{}
-	for flag, kv := range map[string][2]string{"enable": {"status", "enable"}, "disable": {"status", "disable"},
-		"enable-maintenance": {"maintenance_mode", "enable"}, "disable-maintenance": {"maintenance_mode", "disable"}} {
-		if c.Bool(flag) {
-			body[kv[0]] = kv[1]
-		}
-	}
-	if len(body) == 0 {
-		return nil
-	}
-	c.UseMV(svc, "2.1")
-	_, err := c.Put(svc, "/os-hosts/"+url.PathEscape(c.Arg("host")), body)
-	return err
-}
-
-func hostShow(c *cli.Ctx) error {
-	c.UseMV(svc, "2.1")
-	m, err := c.Get(svc, "/os-hosts/"+url.PathEscape(c.Arg("host")), nil)
-	if err != nil {
-		return err
-	}
-	var items []M
-	for _, r := range cli.Maps(m["host"]) {
-		items = append(items, cli.Sub(r, "resource"))
-	}
-	return c.PrintList(items, cli.Cols("Host", "host", "Project", "project", "CPU", "cpu", "Memory MB", "memory_mb", "Disk GB", "disk_gb"))
-}
-
 func hvList(c *cli.Ctx) error {
-	if err := xtraMV(c, "2.33", "limit", "marker"); err != nil {
-		return err
-	}
 	q := url.Values{}
+	if c.Bool("with-servers") {
+		q.Set("with_servers", "true")
+	}
 	xtraQuery(c, q, "limit", "marker")
 	pattern := c.Str("matching")
-	newAPI := c.MVAtLeast(svc, "2.53")
-	if pattern != "" && newAPI {
+	if pattern != "" {
 		q.Set("hypervisor_hostname_pattern", pattern)
 	}
 	get := c.GetAll
@@ -282,18 +201,9 @@ func hvList(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if pattern != "" && !newAPI {
-		var keep []M
-		for _, h := range items {
-			if strings.Contains(cli.S(h["hypervisor_hostname"]), pattern) {
-				keep = append(keep, h)
-			}
-		}
-		items = keep
-	}
 	cols := cli.Cols("ID", "id", "Hypervisor Hostname", "hypervisor_hostname", "Hypervisor Type", "hypervisor_type", "Host IP", "host_ip", "State", "state")
-	if c.Bool("long") && !c.MVAtLeast(svc, "2.88") {
-		cols = append(cols, cli.Cols("vCPUs Used", "vcpus_used", "vCPUs", "vcpus", "Memory MB Used", "memory_mb_used", "Memory MB", "memory_mb")...)
+	if c.Bool("with-servers") {
+		cols = append(cols, cli.Col{Title: "Servers", Key: "servers", Fmt: func(v any, _ M) any { return srvPluck(v, "uuid") }})
 	}
 	return c.PrintList(items, cols)
 }
@@ -307,9 +217,7 @@ func hvFind(c *cli.Ctx, ref string) (M, error) {
 		return o, err
 	}
 	q := url.Values{}
-	if c.MVAtLeast(svc, "2.53") {
-		q.Set("hypervisor_hostname_pattern", ref)
-	}
+	q.Set("hypervisor_hostname_pattern", ref)
 	items, err := c.GetAll(svc, "/os-hypervisors/detail", "hypervisors", q)
 	if err != nil && !cloud.IsNotFound(err) {
 		return nil, err
@@ -333,13 +241,6 @@ func hvShow(c *cli.Ctx) error {
 	h, err := hvFind(c, c.Arg("hypervisor"))
 	if err != nil {
 		return err
-	}
-	if !c.MVAtLeast(svc, "2.88") {
-		m, err := c.Get(svc, "/os-hypervisors/"+cli.S(h["id"])+"/uptime", nil)
-		if err != nil && !cloud.IsStatus(err, 501) {
-			return err
-		}
-		h["uptime"] = cli.Dig(m, "hypervisor", "uptime")
 	}
 	if s, ok := h["uptime"].(string); ok {
 		h["uptime"] = strings.TrimSpace(s)

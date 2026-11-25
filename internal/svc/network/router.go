@@ -40,9 +40,14 @@ func init() {
 		if kind == "subnet" {
 			r, help = resSubnet, map[string]string{"add": "Add a subnet to a router", "remove": "Remove a subnet from a router"}[op]
 		}
+		var flags []cli.Flag
+		if op == "add" {
+			flags = []cli.Flag{cli.Bool("advertise-host", "Advertise the "+kind+" prefixes as host routes in the router EVPN VNI (EVPN routers only)")}
+		}
 		return cli.Cmd{
 			Name: "router " + op + " " + kind, Help: help,
-			Args: []cli.Arg{router, cli.Pos(kind, kind+" (name or ID)")},
+			Args:  []cli.Arg{router, cli.Pos(kind, kind+" (name or ID)")},
+			Flags: flags,
 			Run: func(c *cli.Ctx) error {
 				rid, err := c.FindID(resRouter, c.Arg("router"))
 				if err != nil {
@@ -52,7 +57,11 @@ func init() {
 				if err != nil {
 					return err
 				}
-				_, err = c.Put(svc, "/routers/"+rid+"/"+op+"_router_interface", M{kind + "_id": id})
+				body := M{kind + "_id": id}
+				if c.Bool("advertise-host") {
+					body["advertise_host"] = true
+				}
+				_, err = c.Put(svc, "/routers/"+rid+"/"+op+"_router_interface", body)
 				return err
 			},
 		}
@@ -95,8 +104,11 @@ func init() {
 			Flags: join(common, gwFlags, []cli.Flag{
 				cli.List("availability-zone-hint", "Availability zone hint (repeatable)"),
 				cli.Str("flavor", "Router flavor (name or ID)"),
+				cli.Str("flavor-id", "Deprecated alias of --flavor"),
+				cli.Int("evpn-vni", "Associate the router with the EVPN of this VNI"),
+				cli.Bool("auto-evpn-vni", "Associate the router with an EVPN using an automatically allocated VNI"),
 			}, projectFlags, tagSetFlags("router")),
-			Excl: excl,
+			Excl: append(excl, []string{"evpn-vni", "auto-evpn-vni"}, []string{"flavor", "flavor-id"}),
 			Run:  routerCreate,
 		},
 		cli.Cmd{Name: "router delete", Help: "Delete routers", Args: []cli.Arg{cli.PosMany("router", "Router (name or ID)")}, Run: del(resRouter, "router")},
@@ -266,8 +278,12 @@ func routerCreate(c *cli.Ctx) error {
 	if az := c.List("availability-zone-hint"); az != nil {
 		attrs["availability_zone_hints"] = az
 	}
-	if c.Has("flavor") {
-		if attrs["flavor_id"], err = c.FindID(rtrFlavor, c.Str("flavor")); err != nil {
+	setInt(c, attrs, "evpn-vni", "evpn_vni")
+	if c.Bool("auto-evpn-vni") {
+		attrs["evpn_vni"] = 0
+	}
+	if f := c.Str("flavor") + c.Str("flavor-id"); f != "" {
+		if attrs["flavor_id"], err = c.FindID(rtrFlavor, f); err != nil {
 			return err
 		}
 	}

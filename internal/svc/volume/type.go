@@ -367,9 +367,6 @@ func typeList(c *cli.Ctx) error {
 		q := url.Values{"is_public": {"None"}}
 		boolQuery(c, q, "public", "private", "is_public")
 		if p := typeSpecs(c); len(p) > 0 {
-			if err := c.RequireMV(svc, "3.52", "filtering by property"); err != nil {
-				return err
-			}
 			dictQuery(q, "extra_specs", p)
 		}
 		var err error

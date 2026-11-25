@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,11 +40,10 @@ func init() {
 				cli.Int("ephemeral", "Ephemeral disk size in GiB"),
 				cli.Int("swap", "Swap size in MiB"),
 				cli.Int("vcpus", "Number of vCPUs").Def("1"),
-				cli.Str("rxtx-factor", "RX/TX factor"),
 				cli.Bool("public", "Flavor is available to all projects (default)"),
 				cli.Bool("private", "Flavor is only available to granted projects"),
 				cli.KV("property", "Extra spec to set (repeatable)"),
-				cli.Str("description", "Flavor description (microversion 2.55)"),
+				cli.Str("description", "Flavor description"),
 			}, project...),
 			Excl: [][]string{{"public", "private"}},
 			Run:  flvCreate,
@@ -55,6 +55,7 @@ func init() {
 				cli.Bool("public", "List only public flavors (default)"),
 				cli.Bool("private", "List only private flavors"),
 				cli.Bool("all", "List public and private flavors"),
+				cli.Str("name", "Regular expression to match flavor names"),
 				cli.Int("min-disk", "Minimum disk size in GiB"),
 				cli.Int("min-ram", "Minimum memory size in MiB"),
 				cli.Bool("long", "List more fields"),
@@ -69,7 +70,7 @@ func init() {
 			Flags: append([]cli.Flag{
 				cli.KV("property", "Extra spec to add or modify (repeatable)"),
 				cli.Bool("no-property", "Remove all extra specs (with --property: replace them)"),
-				cli.Str("description", "Flavor description (microversion 2.55)"),
+				cli.Str("description", "Flavor description"),
 			}, project...),
 			Run: flvSet,
 		},
@@ -86,7 +87,7 @@ func init() {
 			Flags: append([]cli.Flag{
 				cli.Str("public-key", "Public key file to import"),
 				cli.Str("private-key", "File to save the generated private key to (default: print it)"),
-				cli.Str("type", "Keypair type (microversion 2.2)").OneOf("ssh", "x509"),
+				cli.Str("type", "Keypair type").OneOf("ssh", "x509"),
 			}, user...),
 			Excl: [][]string{{"public-key", "private-key"}},
 			Run:  kpCreate,
@@ -97,8 +98,8 @@ func init() {
 			Flags: append([]cli.Flag{
 				cli.Str("project", "List keypairs of all users of this project (admin only, name or ID)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
-				cli.Int("limit", "Maximum number of keypairs to return (microversion 2.35)"),
-				cli.Str("marker", "Last keypair name of the previous page (microversion 2.35)"),
+				cli.Int("limit", "Maximum number of keypairs to return"),
+				cli.Str("marker", "Last keypair name of the previous page"),
 			}, user...),
 			Excl: [][]string{{"user", "project"}, {"project", "marker"}},
 			Run:  kpList,
@@ -115,7 +116,7 @@ func init() {
 		cli.Cmd{Name: "aggregate remove host", Help: "Remove a host from an aggregate", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)"), cli.Pos("host", "Host to remove")}, Run: aggHost("remove_host")},
 		cli.Cmd{
-			Name: "aggregate cache image", Help: "Request image caching on the aggregate hosts (microversion 2.81)",
+			Name: "aggregate cache image", Help: "Request image caching on the aggregate hosts",
 			Args: []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)"), cli.PosMany("image", "Image (name or ID)")},
 			Run:  aggCacheImage,
 		},
@@ -126,7 +127,15 @@ func init() {
 			Run:   aggCreate,
 		},
 		cli.Cmd{Name: "aggregate delete", Help: "Delete aggregates", Args: []cli.Arg{cli.PosMany("aggregate", "Aggregate (name or ID)")}, Run: aggDelete},
-		cli.Cmd{Name: "aggregate list", Help: "List aggregates", Out: cli.OutList, Flags: []cli.Flag{cli.Bool("long", "List more fields")}, Run: aggList},
+		cli.Cmd{
+			Name: "aggregate list", Help: "List aggregates", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Str("availability-zone", "Only aggregates of this availability zone"),
+				cli.Str("host", "Only aggregates containing this host"),
+			},
+			Run: aggList,
+		},
 		cli.Cmd{
 			Name: "aggregate set", Help: "Set aggregate properties", Args: aggArg,
 			Flags: []cli.Flag{
@@ -152,28 +161,8 @@ func init() {
 	)
 }
 
-func xtraMV(c *cli.Ctx, v string, flags ...string) error {
-	for _, f := range flags {
-		if c.Has(f) {
-			return c.RequireMV(svc, v, "--"+f)
-		}
-	}
-	return nil
-}
-
 func flvPath(id string, sub ...string) string {
 	return "/flavors/" + url.PathEscape(id) + strings.Join(sub, "")
-}
-
-func flvSpecs(c *cli.Ctx, f M) (M, error) {
-	if c.MVAtLeast(svc, "2.61") {
-		return cli.Sub(f, "extra_specs"), nil
-	}
-	m, err := c.Get(svc, flvPath(cli.S(f["id"]), "/os-extra_specs"), nil)
-	if err != nil {
-		return nil, err
-	}
-	return cli.Sub(m, "extra_specs"), nil
 }
 
 func flvAccess(c *cli.Ctx, f M, action string) error {
@@ -206,17 +195,7 @@ func flvCreate(c *cli.Ctx) error {
 	if c.Has("swap") {
 		body["swap"] = c.Int("swap")
 	}
-	if c.Has("rxtx-factor") {
-		f, err := strconv.ParseFloat(c.Str("rxtx-factor"), 64)
-		if err != nil {
-			return cli.Errorf("invalid --rxtx-factor %q", c.Str("rxtx-factor"))
-		}
-		body["rxtx_factor"] = f
-	}
 	if c.Has("description") {
-		if err := c.RequireMV(svc, "2.55", "--description"); err != nil {
-			return err
-		}
 		body["description"] = c.Str("description")
 	}
 	m, err := c.Post(svc, "/flavors", M{"flavor": body})
@@ -268,6 +247,9 @@ func flvList(c *cli.Ctx) error {
 			q.Set(key, c.Str(flag))
 		}
 	}
+	if n := c.Str("name"); n != "" {
+		q.Set("name", n)
+	}
 	get := c.GetAll
 	if c.Has("limit") {
 		get = c.GetPage
@@ -279,14 +261,7 @@ func flvList(c *cli.Ctx) error {
 	cols := cli.Cols("ID", "id", "Name", "name", "RAM", "ram", "Disk", "disk", "Ephemeral", "OS-FLV-EXT-DATA:ephemeral",
 		"VCPUs", "vcpus", "Is Public", "os-flavor-access:is_public")
 	if c.Bool("long") {
-		cols = append(cols, cli.Cols("Swap", "swap", "RXTX Factor", "rxtx_factor", "Properties", "extra_specs")...)
-		if !c.MVAtLeast(svc, "2.61") {
-			for _, f := range items {
-				if f["extra_specs"], err = flvSpecs(c, f); err != nil {
-					return err
-				}
-			}
-		}
+		cols = append(cols, cli.Cols("Swap", "swap", "Properties", "extra_specs")...)
 	}
 	return c.PrintList(items, cols)
 }
@@ -298,9 +273,6 @@ func flvSet(c *cli.Ctx) error {
 	}
 	id := cli.S(f["id"])
 	if c.Has("description") {
-		if err := c.RequireMV(svc, "2.55", "--description"); err != nil {
-			return err
-		}
 		if _, err := c.Put(svc, flvPath(id), M{"flavor": M{"description": c.Str("description")}}); err != nil {
 			return err
 		}
@@ -308,11 +280,7 @@ func flvSet(c *cli.Ctx) error {
 	failed := 0
 	props := c.KVAny("property")
 	if c.Bool("no-property") {
-		specs, err := flvSpecs(c, f)
-		if err != nil {
-			return err
-		}
-		for k := range specs {
+		for k := range cli.Sub(f, "extra_specs") {
 			if _, keep := props[k]; keep {
 				continue
 			}
@@ -342,11 +310,6 @@ func flvShow(c *cli.Ctx) error {
 	f, err := c.Find(resFlavor, c.Arg("flavor"))
 	if err != nil {
 		return err
-	}
-	if !c.MVAtLeast(svc, "2.61") {
-		if f["extra_specs"], err = flvSpecs(c, f); err != nil {
-			return err
-		}
 	}
 	if !cli.Truthy(f["os-flavor-access:is_public"]) {
 		m, err := c.Get(svc, flvPath(cli.S(f["id"]), "/os-flavor-access"), nil)
@@ -389,9 +352,6 @@ func flvUnset(c *cli.Ctx) error {
 func kpUserQuery(c *cli.Ctx) (url.Values, error) {
 	if !c.Has("user") {
 		return nil, nil
-	}
-	if err := c.RequireMV(svc, "2.10", "--user"); err != nil {
-		return nil, err
 	}
 	uid, err := c.UserID(c.Str("user"), c.Str("user-domain"))
 	if err != nil {
@@ -451,9 +411,6 @@ func kpCreate(c *cli.Ctx) error {
 		body["public_key"] = pub
 	}
 	if c.Has("type") {
-		if err := c.RequireMV(svc, "2.2", "--type"); err != nil {
-			return err
-		}
 		body["type"] = c.Str("type")
 	}
 	q, err := kpUserQuery(c)
@@ -493,9 +450,6 @@ func kpDelete(c *cli.Ctx) error {
 }
 
 func kpList(c *cli.Ctx) error {
-	if err := xtraMV(c, "2.35", "limit", "marker"); err != nil {
-		return err
-	}
 	q, err := kpUserQuery(c)
 	if err != nil {
 		return err
@@ -514,9 +468,6 @@ func kpList(c *cli.Ctx) error {
 	}
 	users := []string{q.Get("user_id")}
 	if c.Has("project") {
-		if err := c.RequireMV(svc, "2.10", "--project"); err != nil {
-			return err
-		}
 		pid, err := c.ProjectFlag("project")
 		if err != nil {
 			return err
@@ -548,9 +499,7 @@ func kpList(c *cli.Ctx) error {
 		}
 	}
 	cols := cli.Cols("Name", "name", "Fingerprint", "fingerprint")
-	if c.MVAtLeast(svc, "2.2") {
-		cols = append(cols, cli.Cols("Type", "type")...)
-	}
+	cols = append(cols, cli.Cols("Type", "type")...)
 	return c.PrintList(items, cols)
 }
 
@@ -634,9 +583,6 @@ func aggHost(action string) func(*cli.Ctx) error {
 }
 
 func aggCacheImage(c *cli.Ctx) error {
-	if err := c.RequireMV(svc, "2.81", "aggregate cache image"); err != nil {
-		return err
-	}
 	id, err := aggID(c, c.Arg("aggregate"))
 	if err != nil {
 		return err
@@ -682,15 +628,19 @@ func aggDelete(c *cli.Ctx) error {
 }
 
 func aggList(c *cli.Ctx) error {
-	items, err := c.GetAll(svc, "/os-aggregates", "aggregates", nil)
+	all, err := c.GetAll(svc, "/os-aggregates", "aggregates", nil)
 	if err != nil {
 		return err
 	}
-	cols := cli.Cols("ID", "id")
-	if c.MVAtLeast(svc, "2.41") {
-		cols = append(cols, cli.Cols("UUID", "uuid")...)
+	var items []M
+	for _, a := range all {
+		hosts, _ := a["hosts"].([]any)
+		if (!c.Has("availability-zone") || cli.S(a["availability_zone"]) == c.Str("availability-zone")) &&
+			(!c.Has("host") || slices.Contains(hosts, any(c.Str("host")))) {
+			items = append(items, a)
+		}
 	}
-	cols = append(cols, cli.Cols("Name", "name", "Availability Zone", "availability_zone")...)
+	cols := cli.Cols("ID", "id", "UUID", "uuid", "Name", "name", "Availability Zone", "availability_zone")
 	if c.Bool("long") {
 		props := cli.Col{Title: "Properties", Key: "metadata", Fmt: func(v any, _ M) any {
 			m, _ := v.(M)

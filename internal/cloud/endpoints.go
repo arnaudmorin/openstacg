@@ -19,12 +19,6 @@ var serviceTypes = map[string][]string{
 	"workflow":  {"workflowv2", "workflow"},
 }
 
-// Highest microversion the client is written for; negotiated down to the server max.
-var clientMaxMV = map[string]string{
-	"compute": "2.100",
-	"volume":  "3.71",
-}
-
 func typesOf(svc string) []string {
 	if t := serviceTypes[svc]; t != nil {
 		return t
@@ -154,87 +148,15 @@ func (s *Session) Endpoint(svc string) (string, error) {
 	return u, nil
 }
 
-func ParseVersion(v string) (int, int) {
-	maj, min, _ := strings.Cut(strings.TrimPrefix(strings.ToLower(v), "v"), ".")
-	a, _ := strconv.Atoi(maj)
-	b, _ := strconv.Atoi(min)
-	return a, b
-}
-
-// VersionGE reports whether microversion a >= b.
-func VersionGE(a, b string) bool {
-	a1, a2 := ParseVersion(a)
-	b1, b2 := ParseVersion(b)
-	return a1 > b1 || (a1 == b1 && a2 >= b2)
-}
-
-// ServerMaxVersion returns the max microversion of a service, from the
-// token cache when possible, else by version discovery.
-func (s *Session) ServerMaxVersion(svc string) string {
-	ep, err := s.Endpoint(svc)
-	if err != nil {
-		return ""
+// MicroversionHeaders asks compute and block storage for their latest microversion.
+func MicroversionHeaders(svc string) map[string]string {
+	switch svc {
+	case "compute":
+		return map[string]string{"OpenStack-API-Version": "compute latest", "X-OpenStack-Nova-API-Version": "latest"}
+	case "volume":
+		return map[string]string{"OpenStack-API-Version": "volume latest"}
 	}
-	key := svc + " " + ep
-	if v, ok := s.versions[key]; ok {
-		return v
-	}
-	root := ep
-	if svc == "volume" {
-		if i := strings.Index(root, "/v3"); i >= 0 {
-			root = root[:i+3]
-		}
-	}
-	v := ""
-	if r, err := s.Do(Req{Method: "GET", URL: root + "/", OK: []int{200, 300}}); err == nil {
-		m, _ := r.JSON()
-		if vv, ok := m["version"].(map[string]any); ok {
-			v = str(vv["version"])
-		} else {
-			vs, _ := m["versions"].([]any)
-			for _, x := range vs {
-				xm, _ := x.(map[string]any)
-				id := str(xm["id"])
-				if (svc == "volume" && strings.HasPrefix(id, "v3")) || (svc == "compute" && id == "v2.1") {
-					v = str(xm["version"])
-				}
-			}
-		}
-	}
-	s.versions[key] = v
-	s.saveCache()
-	return v
-}
-
-// Microversion returns the microversion sent to a service: the configured
-// one, else min(client max, server max).
-func (s *Session) Microversion(svc string) string {
-	max, ok := clientMaxMV[svc]
-	if !ok {
-		return ""
-	}
-	if v := s.Cfg.APIVersions[svc]; strings.Contains(v, ".") && !strings.HasSuffix(v, "latest") {
-		return v
-	}
-	srv := s.ServerMaxVersion(svc)
-	if srv == "" {
-		return map[string]string{"compute": "2.1", "volume": "3.0"}[svc]
-	}
-	if VersionGE(srv, max) {
-		return max
-	}
-	return srv
-}
-
-func MicroversionHeaders(svc, v string) map[string]string {
-	if v == "" {
-		return nil
-	}
-	h := map[string]string{"OpenStack-API-Version": svc + " " + v}
-	if svc == "compute" {
-		h["X-OpenStack-Nova-API-Version"] = v
-	}
-	return h
+	return nil
 }
 
 // JoinURL joins base and path; an absolute path wins.

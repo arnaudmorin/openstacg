@@ -82,6 +82,19 @@ func init() {
 		},
 
 		epProject("endpoint add project", "Associate a project to an endpoint", true),
+		cli.Cmd{
+			Name: "endpoint contains project", Help: "Check that a project is associated to an endpoint (exit 1 if not)",
+			Args:  []cli.Arg{cli.Pos("endpoint", "Endpoint (ID)"), cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				pid, err := c.ProjectID(c.Arg("project"), c.Str("project-domain"))
+				if err != nil {
+					return err
+				}
+				return check(c, "/OS-EP-FILTER/projects/"+url.PathEscape(pid)+"/endpoints/"+url.PathEscape(c.Arg("endpoint")), "HEAD",
+					c.Arg("project")+" associated to endpoint "+c.Arg("endpoint"), c.Arg("project")+" not associated to endpoint "+c.Arg("endpoint"))
+			},
+		},
 		epProject("endpoint remove project", "Dissociate a project from an endpoint", false),
 		cli.Cmd{
 			Name: "endpoint create", Help: "Create an endpoint", Out: cli.OutShow,
@@ -104,8 +117,10 @@ func init() {
 				cli.Str("endpoint", "List the projects associated to this endpoint (ID)"),
 				cli.Str("project", "List the endpoints associated to this project (name or ID)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.Str("endpoint-group", "List the endpoints of this endpoint group (name or ID)"),
+				cli.Str("policy", "List the endpoints associated to this policy (ID)"),
 			},
-			Excl: [][]string{{"endpoint", "project"}},
+			Excl: [][]string{{"endpoint", "project", "endpoint-group", "policy"}},
 			Run:  endpointList,
 		},
 		cli.Cmd{
@@ -147,6 +162,23 @@ func init() {
 
 		epgProject("endpoint group add project", "Add a project to an endpoint group", true),
 		epgProject("endpoint group remove project", "Remove a project from an endpoint group", false),
+		cli.Cmd{
+			Name: "endpoint group contains project", Help: "Check that a project is in an endpoint group (exit 1 if not)",
+			Args:  []cli.Arg{cli.Pos("endpointgroup", "Endpoint group (name or ID)"), cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				gid, err := c.FindID(resEPGroup, c.Arg("endpointgroup"))
+				if err != nil {
+					return err
+				}
+				pid, err := c.ProjectID(c.Arg("project"), c.Str("project-domain"))
+				if err != nil {
+					return err
+				}
+				return check(c, resEPGroup.Path+"/"+url.PathEscape(gid)+"/projects/"+url.PathEscape(pid), "HEAD",
+					c.Arg("project")+" in endpoint group "+c.Arg("endpointgroup"), c.Arg("project")+" not in endpoint group "+c.Arg("endpointgroup"))
+			},
+		},
 		cli.Cmd{
 			Name: "endpoint group create", Help: "Create an endpoint group", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("name", "Endpoint group name"), cli.Pos("filters", "JSON filters, or a file containing them")},
@@ -366,14 +398,16 @@ func init() {
 			Name: "limit create", Help: "Create a project limit", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("resource-name", "Name of the resource to limit")},
 			Flags: []cli.Flag{
-				cli.Str("project", "Project (name or ID)").Req(),
+				cli.Str("project", "Project (name or ID)"),
+				cli.Str("domain", "Domain (name or ID)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
 				cli.Str("service", "Service owning the resource (type, name or ID)").Req(),
 				cli.Int("resource-limit", "Limit value").Req(),
 				cli.Str("region", "Region ID"),
 				cli.Str("description", "Limit description"),
 			},
-			Run: limitCreate,
+			OneOf: [][]string{{"project", "domain"}},
+			Run:   limitCreate,
 		},
 		cli.Cmd{Name: "limit delete", Help: "Delete limits", Args: []cli.Arg{cli.PosMany("limit-id", "Limit ID")}, Run: delIDs(resLimit, "limit-id")},
 		cli.Cmd{
@@ -384,8 +418,10 @@ func init() {
 				cli.Str("region", "Filter by region ID"),
 				cli.Str("project", "Filter by project (name or ID)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.Str("domain", "Filter by domain (name or ID)"),
 			},
-			Run: limitList,
+			Excl: [][]string{{"project", "domain"}},
+			Run:  limitList,
 		},
 		cli.Cmd{
 			Name: "limit set", Help: "Update a limit", Out: cli.OutShow,
@@ -405,15 +441,17 @@ func init() {
 			},
 		},
 		cli.Cmd{Name: "limit show", Help: "Show limit details", Out: cli.OutShow, Args: limitID, Run: get(resLimit, "limit-id")},
+		cli.Cmd{
+			Name: "limit model show", Help: "Show the limit enforcement model", Out: cli.OutShow,
+			Run: func(c *cli.Ctx) error {
+				m, err := c.Get(svc, "/limits/model", nil)
+				if err != nil {
+					return err
+				}
+				return printObj(c, cli.Sub(m, "model"))
+			},
+		},
 	)
-}
-
-func putOrDelete(c *cli.Ctx, path string, put bool) error {
-	if put {
-		_, err := c.Put(svc, path, nil)
-		return err
-	}
-	return c.Delete(svc, path)
 }
 
 func delIDs(r cli.Res, arg string) func(*cli.Ctx) error {
@@ -505,12 +543,21 @@ func endpointList(c *cli.Ctx) error {
 	setQuery(c, q, "interface", "interface")
 	setQuery(c, q, "region", "region_id")
 	path := "/endpoints"
-	if c.Has("project") {
+	switch {
+	case c.Has("project"):
 		pid, err := c.ProjectFlag("project")
 		if err != nil {
 			return err
 		}
 		path = "/OS-EP-FILTER/projects/" + url.PathEscape(pid) + "/endpoints"
+	case c.Has("endpoint-group"):
+		gid, err := c.FindID(resEPGroup, c.Str("endpoint-group"))
+		if err != nil {
+			return err
+		}
+		path = resEPGroup.Path + "/" + url.PathEscape(gid) + "/endpoints"
+	case c.Has("policy"):
+		path = "/policies/" + url.PathEscape(c.Str("policy")) + "/OS-ENDPOINT-POLICY/endpoints"
 	}
 	items, err := c.GetAll(svc, path, "endpoints", q)
 	if err != nil {
@@ -590,15 +637,19 @@ func serviceAttrs(c *cli.Ctx) M {
 }
 
 func limitCreate(c *cli.Ctx) error {
-	pid, err := c.ProjectFlag("project")
-	if err != nil {
-		return err
-	}
 	sid, err := serviceID(c, c.Str("service"))
 	if err != nil {
 		return err
 	}
-	l := M{"project_id": pid, "service_id": sid, "resource_name": c.Arg("resource-name"), "resource_limit": c.Int("resource-limit")}
+	l := M{"service_id": sid, "resource_name": c.Arg("resource-name"), "resource_limit": c.Int("resource-limit")}
+	if c.Has("domain") {
+		l["domain_id"], err = c.DomainID(c.Str("domain"))
+	} else {
+		l["project_id"], err = c.ProjectFlag("project")
+	}
+	if err != nil {
+		return err
+	}
 	setStr(c, l, "region", "region_id")
 	setStr(c, l, "description", "description")
 	m, err := c.Post(svc, "/limits", M{"limits": []M{l}})
@@ -628,13 +679,20 @@ func limitList(c *cli.Ctx) error {
 		}
 		q.Set("project_id", id)
 	}
+	if c.Has("domain") {
+		id, err := c.DomainID(c.Str("domain"))
+		if err != nil {
+			return err
+		}
+		q.Set("domain_id", id)
+	}
 	setQuery(c, q, "resource-name", "resource_name")
 	setQuery(c, q, "region", "region_id")
 	items, err := c.GetAll(svc, "/limits", "limits", q)
 	if err != nil {
 		return err
 	}
-	return c.PrintList(items, cli.Cols("ID", "id", "Project ID", "project_id", "Service ID", "service_id", "Resource Name", "resource_name",
+	return c.PrintList(items, cli.Cols("ID", "id", "Project ID", "project_id", "Domain ID", "domain_id", "Service ID", "service_id", "Resource Name", "resource_name",
 		"Resource Limit", "resource_limit", "Description", "description", "Region ID", "region_id"))
 }
 

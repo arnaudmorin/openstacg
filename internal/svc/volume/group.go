@@ -20,8 +20,8 @@ func init() {
 			Flags: []cli.Flag{
 				cli.Str("volume-group-type", "Volume group type (name or ID)"),
 				cli.List("volume-type", "Volume type (name or ID) (repeatable, required with --volume-group-type)"),
-				cli.Str("source-group", "Create from this volume group (name or ID) (microversion 3.14)"),
-				cli.Str("group-snapshot", "Create from this group snapshot (name or ID) (microversion 3.14)"),
+				cli.Str("source-group", "Create from this volume group (name or ID)"),
+				cli.Str("group-snapshot", "Create from this group snapshot (name or ID)"),
 				cli.Str("name", "Group name"),
 				cli.Str("description", "Group description"),
 				cli.Str("availability-zone", "Availability zone (not with --source-group or --group-snapshot)"),
@@ -79,8 +79,9 @@ func init() {
 			Flags: []cli.Flag{
 				cli.Str("name", "New name"),
 				cli.Str("description", "New description"),
-				cli.Bool("enable-replication", "Enable replication (microversion 3.38)"),
-				cli.Bool("disable-replication", "Disable replication (microversion 3.38)"),
+				cli.Bool("enable-replication", "Enable replication"),
+				cli.Bool("disable-replication", "Disable replication"),
+				cli.Str("state", "Reset the group state (admin only)"),
 			},
 			Excl: [][]string{{"enable-replication", "disable-replication"}},
 			Run: needMV("3.13", "volume group set", func(c *cli.Ctx) error {
@@ -88,10 +89,12 @@ func init() {
 				if err != nil {
 					return err
 				}
-				if c.Bool("enable-replication") || c.Bool("disable-replication") {
-					if err := c.RequireMV(svc, "3.38", "--enable-replication and --disable-replication"); err != nil {
+				if c.Has("state") {
+					if err := action(c, "/groups", id, M{"reset_status": M{"status": c.Str("state")}}); err != nil {
 						return err
 					}
+				}
+				if c.Bool("enable-replication") || c.Bool("disable-replication") {
 					op := "disable_replication"
 					if c.Bool("enable-replication") {
 						op = "enable_replication"
@@ -114,9 +117,9 @@ func init() {
 			Name: "volume group show", Help: "Show volume group details", Out: cli.OutShow,
 			Args: grp,
 			Flags: []cli.Flag{
-				cli.Bool("volumes", "Show the volumes of the group (microversion 3.25)"),
+				cli.Bool("volumes", "Show the volumes of the group"),
 				cli.Bool("no-volumes", "Do not show the volumes of the group (default)"),
-				cli.Bool("replication-targets", "Show the replication targets of the group (microversion 3.38)"),
+				cli.Bool("replication-targets", "Show the replication targets of the group"),
 				cli.Bool("no-replication-targets", "Do not show the replication targets (default)"),
 			},
 			Excl: [][]string{{"volumes", "no-volumes"}, {"replication-targets", "no-replication-targets"}},
@@ -159,6 +162,18 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, idStatusName)
+			}),
+		},
+		cli.Cmd{
+			Name: "volume group snapshot set", Help: "Set volume group snapshot properties",
+			Args:  gsnap,
+			Flags: []cli.Flag{cli.Str("state", "Reset the group snapshot state (admin only)").Req()},
+			Run: needMV("3.19", "volume group snapshot set", func(c *cli.Ctx) error {
+				id, err := c.FindID(resGroupSnap, c.Arg("snapshot"))
+				if err != nil {
+					return err
+				}
+				return action(c, "/group_snapshots", id, M{"reset_status": M{"status": c.Str("state")}})
 			}),
 		},
 		cli.Cmd{Name: "volume group snapshot show", Help: "Show volume group snapshot details", Out: cli.OutShow, Args: gsnap,
@@ -387,9 +402,6 @@ func groupCreate(c *cli.Ctx) error {
 	setStr(c, g, "name", "name")
 	setStr(c, g, "description", "description")
 	if c.Has("volume-group-type") {
-		if err := c.RequireMV(svc, "3.13", "volume group create"); err != nil {
-			return err
-		}
 		if len(c.List("volume-type")) == 0 {
 			return cli.Errorf("--volume-type is required with --volume-group-type")
 		}
@@ -415,9 +427,6 @@ func groupCreate(c *cli.Ctx) error {
 	}
 	if !c.Has("source-group") && !c.Has("group-snapshot") {
 		return cli.Errorf("one of --volume-group-type, --source-group or --group-snapshot is required")
-	}
-	if err := c.RequireMV(svc, "3.14", "--source-group and --group-snapshot"); err != nil {
-		return err
 	}
 	if c.Has("availability-zone") {
 		c.Warn("--availability-zone is ignored when creating a group from a source")
@@ -445,15 +454,7 @@ func groupShow(c *cli.Ctx) error {
 	}
 	q := url.Values{}
 	if c.Bool("volumes") {
-		if err := c.RequireMV(svc, "3.25", "--volumes"); err != nil {
-			return err
-		}
 		q.Set("list_volume", "true")
-	}
-	if c.Bool("replication-targets") {
-		if err := c.RequireMV(svc, "3.38", "--replication-targets"); err != nil {
-			return err
-		}
 	}
 	m, err := c.Get(svc, "/groups/"+id, q)
 	if err != nil {

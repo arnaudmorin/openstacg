@@ -46,12 +46,14 @@ func init() {
 			cli.Bool("name-lookup-one-by-one", "Look image and flavor names up one by one"),
 			cli.Int("limit", "Maximum number of servers to return (no pagination)"),
 			cli.Str("marker", "List servers after this one (name or ID)"),
-			cli.Str("changes-before", "Only servers changed before this ISO 8601 time (2.66)"),
+			cli.Str("changes-before", "Only servers changed before this ISO 8601 time"),
 			cli.Str("changes-since", "Only servers changed after this ISO 8601 time"),
-			cli.Bool("locked", "Only display locked servers (2.73)"),
-			cli.Bool("unlocked", "Only display unlocked servers (2.73)"),
-			cli.List("tags", "Only servers with this tag (repeatable) (2.26)"),
-			cli.List("not-tags", "Only servers without this tag (repeatable) (2.26)"),
+			cli.Bool("locked", "Only display locked servers"),
+			cli.Bool("unlocked", "Only display unlocked servers"),
+			cli.List("tags", "Only servers with this tag (repeatable)"),
+			cli.List("not-tags", "Only servers without this tag (repeatable)"),
+			cli.List("tags-any", "Only servers with any of these tags (repeatable)"),
+			cli.List("not-tags-any", "Only servers without any of these tags (repeatable)"),
 		},
 		Excl: [][]string{{"config-drive", "no-config-drive"}, {"no-name-lookup", "name-lookup-one-by-one"}, {"locked", "unlocked"}},
 		Run:  srvList,
@@ -103,11 +105,6 @@ func srvListQuery(c *cli.Ctx) (url.Values, bool, error) {
 			return nil, false, cli.Errorf("invalid --%s value %q (expected ISO 8601)", f, c.Str(f))
 		}
 	}
-	if c.Has("changes-before") {
-		if err := c.RequireMV(svc, "2.66", "--changes-before"); err != nil {
-			return nil, false, err
-		}
-	}
 	if ps := c.Str("power-state"); ps != "" {
 		q.Set("power_state", map[string]string{"pending": "0", "running": "1", "paused": "3", "shutdown": "4", "crashed": "6", "suspended": "7"}[ps])
 	}
@@ -123,16 +120,10 @@ func srvListQuery(c *cli.Ctx) (url.Values, bool, error) {
 		q.Set("all_tenants", "true")
 	}
 	if c.Bool("locked") || c.Bool("unlocked") {
-		if err := c.RequireMV(svc, "2.73", "--locked/--unlocked"); err != nil {
-			return nil, false, err
-		}
 		q.Set("locked", strconv.FormatBool(c.Bool("locked")))
 	}
-	for flag, key := range map[string]string{"tags": "tags", "not-tags": "not-tags"} {
+	for flag, key := range map[string]string{"tags": "tags", "not-tags": "not-tags", "tags-any": "tags-any", "not-tags-any": "not-tags-any"} {
 		if l := c.List(flag); len(l) > 0 {
-			if err := c.RequireMV(svc, "2.26", "--"+flag); err != nil {
-				return nil, false, err
-			}
 			q.Set(key, strings.Join(l, ","))
 		}
 	}
@@ -175,9 +166,7 @@ func srvList(c *cli.Ctx) error {
 		return err
 	}
 	long, noLookup := c.Bool("long"), c.Bool("no-name-lookup")
-	embedded := c.MVAtLeast(svc, "2.47")
 	images := map[string]string{}
-	flavors := map[string]string{}
 
 	col := func(title, key string, f func(v any, o M) any) cli.Col {
 		return cli.Col{Title: title, Key: key, Fmt: f}
@@ -190,13 +179,7 @@ func srvList(c *cli.Ctx) error {
 		return images[id]
 	}
 	imageID := func(_ any, o M) any { return srvImageID(o) }
-	flavorID := func(_ any, o M) any { return cli.S(cli.Dig(o, "flavor", "id")) }
-	flavorName := func(_ any, o M) any {
-		if embedded {
-			return cli.S(cli.Dig(o, "flavor", "original_name"))
-		}
-		return flavors[cli.S(cli.Dig(o, "flavor", "id"))]
-	}
+	flavorName := func(_ any, o M) any { return cli.S(cli.Dig(o, "flavor", "original_name")) }
 	networks := func(v any, _ M) any {
 		if srvStructured(c) {
 			return srvAddrMap(v)
@@ -219,25 +202,11 @@ func srvList(c *cli.Ctx) error {
 	default:
 		cols = append(cols, col("Image", "image", imageName))
 	}
-	switch {
-	case embedded:
-		cols = append(cols, col("Flavor", "flavor", flavorName))
-	case long:
-		cols = append(cols, col("Flavor Name", "flavor", flavorName), col("Flavor ID", "flavor", flavorID))
-	case noLookup:
-		cols = append(cols, col("Flavor", "flavor", flavorID))
-	default:
-		cols = append(cols, col("Flavor", "flavor", flavorName))
-	}
+	cols = append(cols, col("Flavor", "flavor", flavorName))
 	if long {
 		cols = append(cols, col("Availability Zone", "OS-EXT-AZ:availability_zone", nil),
 			col("Host", "OS-EXT-SRV-ATTR:hypervisor_hostname", nil), col("Properties", "metadata", nil))
-		if c.MVAtLeast(svc, "2.96") {
-			cols = append(cols, col("Pinned Availability Zone", "pinned_availability_zone", nil))
-		}
-		if c.MVAtLeast(svc, "2.100") {
-			cols = append(cols, col("Scheduler Hints", "scheduler_hints", nil))
-		}
+		cols = append(cols, col("Pinned Availability Zone", "pinned_availability_zone", nil), col("Scheduler Hints", "scheduler_hints", nil))
 		for _, o := range items {
 			if o["host_status"] != nil {
 				cols = append(cols, col("Host Status", "host_status", nil))
@@ -252,7 +221,7 @@ func srvList(c *cli.Ctx) error {
 		for _, x := range []cli.Col{col("Project ID", "tenant_id", nil), col("User ID", "user_id", nil), col("Created At", "created", nil),
 			col("Security Groups", "security_groups", sgs), col("Task State", "OS-EXT-STS:task_state", nil),
 			col("Power State", "OS-EXT-STS:power_state", power), col("Image Name", "image", imageName), col("Image ID", "image", imageID),
-			col("Flavor Name", "flavor", flavorName), col("Flavor ID", "flavor", flavorID),
+			col("Flavor Name", "flavor", flavorName),
 			col("Availability Zone", "OS-EXT-AZ:availability_zone", nil), col("Host", "OS-EXT-SRV-ATTR:hypervisor_hostname", nil),
 			col("Properties", "metadata", nil), col("Host Status", "host_status", nil),
 			col("Pinned Availability Zone", "pinned_availability_zone", nil), col("Scheduler Hints", "scheduler_hints", nil)} {
@@ -267,9 +236,6 @@ func srvList(c *cli.Ctx) error {
 			if err := srvImageNames(c, items, images); err != nil {
 				c.Warn("image name lookup failed: %v", err)
 			}
-		}
-		if !embedded && srvShown(c, cols, "Flavor", "Flavor Name") {
-			srvFlavorNames(c, items, flavors)
 		}
 	}
 	return c.PrintList(items, cols)
@@ -330,17 +296,4 @@ func srvImageNames(c *cli.Ctx, items []M, names map[string]string) error {
 		ids = ids[n:]
 	}
 	return nil
-}
-
-func srvFlavorNames(c *cli.Ctx, items []M, names map[string]string) {
-	for _, o := range items {
-		id := cli.S(cli.Dig(o, "flavor", "id"))
-		if _, done := names[id]; done || id == "" {
-			continue
-		}
-		names[id] = ""
-		if f, err := c.GetRes(resFlavor, id); err == nil {
-			names[id] = cli.S(f["name"])
-		}
-	}
 }

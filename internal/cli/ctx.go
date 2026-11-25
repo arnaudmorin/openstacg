@@ -21,7 +21,6 @@ type Ctx struct {
 	Out io.Writer
 	app *App
 	p   *parsed
-	mv  map[string]string
 }
 
 func (c *Ctx) Str(name string) string {
@@ -127,41 +126,6 @@ func ReadFile(path string) ([]byte, error) {
 
 // ---- API calls ----
 
-// UseMV forces the microversion of a service for the rest of the command.
-func (c *Ctx) UseMV(svc, v string) {
-	if c.mv == nil {
-		c.mv = map[string]string{}
-	}
-	c.mv[svc] = v
-}
-
-// MV returns the microversion sent to svc ("" for unversioned services).
-func (c *Ctx) MV(svc string) (string, error) {
-	if v, ok := c.mv[svc]; ok {
-		return v, nil
-	}
-	s, err := c.Session()
-	if err != nil {
-		return "", err
-	}
-	return s.Microversion(svc), nil
-}
-
-// MVAtLeast reports whether the microversion used for svc is >= v.
-func (c *Ctx) MVAtLeast(svc, v string) bool {
-	mv, err := c.MV(svc)
-	return err == nil && mv != "" && cloud.VersionGE(mv, v)
-}
-
-// RequireMV fails when the negotiated microversion is lower than v.
-func (c *Ctx) RequireMV(svc, v, what string) error {
-	if c.MVAtLeast(svc, v) {
-		return nil
-	}
-	mv, _ := c.MV(svc)
-	return fmt.Errorf("%s requires %s API microversion %s or later (using %s)", what, svc, v, mv)
-}
-
 func (c *Ctx) Endpoint(svc string) (string, error) {
 	s, err := c.Session()
 	if err != nil {
@@ -181,18 +145,12 @@ func (c *Ctx) Do(svc string, r cloud.Req) (*cloud.Resp, error) {
 		return nil, err
 	}
 	r.URL = cloud.JoinURL(ep, r.URL)
-	if _, forced := r.Headers["OpenStack-API-Version"]; !forced {
-		mv, err := c.MV(svc)
-		if err != nil {
-			return nil, err
+	for k, v := range cloud.MicroversionHeaders(svc) {
+		if r.Headers == nil {
+			r.Headers = map[string]string{}
 		}
-		if h := cloud.MicroversionHeaders(svc, mv); h != nil {
-			if r.Headers == nil {
-				r.Headers = map[string]string{}
-			}
-			for k, v := range h {
-				r.Headers[k] = v
-			}
+		if _, set := r.Headers[k]; !set {
+			r.Headers[k] = v
 		}
 	}
 	return s.Do(r)

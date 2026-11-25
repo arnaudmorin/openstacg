@@ -351,14 +351,28 @@ func init() {
 		cli.Cmd{
 			Name: "subnet pool unset", Help: "Unset subnet pool properties",
 			Args:  []cli.Arg{cli.Pos("subnet_pool", "Subnet pool (name or ID)")},
-			Flags: tagUnsetFlags("subnet pool"),
+			Flags: join([]cli.Flag{cli.List("pool-prefix", "Prefix to remove from the subnet pool (repeatable)").Meta("<cidr>")}, tagUnsetFlags("subnet pool")),
 			Excl:  [][]string{{"tag", "all-tag"}},
 			Run: func(c *cli.Ctx) error {
-				o, err := c.Find(resSubnetPool, c.Arg("subnet_pool"))
+				var o M
+				var err error
+				if c.Has("tag") || c.Has("all-tag") {
+					o, err = c.Find(resSubnetPool, c.Arg("subnet_pool"))
+				} else {
+					var id string
+					id, err = c.FindID(resSubnetPool, c.Arg("subnet_pool"))
+					o = M{"id": id}
+				}
 				if err != nil {
 					return err
 				}
-				return applyTags(c, "/subnetpools/"+cli.S(o["id"]), o, true)
+				id := cli.S(o["id"])
+				if p := c.List("pool-prefix"); p != nil {
+					if _, err := c.Put(svc, "/subnetpools/"+id+"/remove_prefixes", M{"prefixes": p}); err != nil {
+						return err
+					}
+				}
+				return applyTags(c, "/subnetpools/"+id, o, true)
 			},
 		},
 	)
@@ -736,9 +750,9 @@ func m3PoolSet(c *cli.Ctx) error {
 	}
 	tags := c.Has("tag") || c.Has("no-tag")
 	var o M
-	if c.Has("pool-prefix") || tags {
+	if tags {
 		o, err = c.Find(resSubnetPool, c.Arg("subnet_pool"))
-	} else if len(attrs) > 0 {
+	} else if len(attrs) > 0 || c.Has("pool-prefix") {
 		var id string
 		id, err = c.FindID(resSubnetPool, c.Arg("subnet_pool"))
 		o = M{"id": id}
@@ -747,16 +761,13 @@ func m3PoolSet(c *cli.Ctx) error {
 		return err
 	}
 	id := cli.S(o["id"])
-	if p := c.List("pool-prefix"); p != nil {
-		prefixes, _ := o["prefixes"].([]any)
-		prefixes = slices.Clone(prefixes)
-		for _, x := range p {
-			prefixes = append(prefixes, x)
-		}
-		attrs["prefixes"] = prefixes
-	}
 	if len(attrs) > 0 {
 		if _, err := update(c, resSubnetPool, id, attrs); err != nil {
+			return err
+		}
+	}
+	if p := c.List("pool-prefix"); p != nil {
+		if _, err := c.Put(svc, "/subnetpools/"+id+"/add_prefixes", M{"prefixes": p}); err != nil {
 			return err
 		}
 	}

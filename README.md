@@ -9,14 +9,14 @@ the [api-ref](https://docs.openstack.org/api-ref/) of each service, and prints t
     make            # builds bin/openstack
     make install    # installs to /usr/local/bin
 
-Services: identity v3, compute v2.1, network v2.0, image v2, block storage v3, workflow v2 (mistral:
-workflows, workbooks, executions, tasks, actions, triggers, environments, members, code sources,
-dynamic actions), plus quotas, limits, availability zones and versions. `openstack --help` lists the commands,
-`openstack help <command>` shows one. Command words can be abbreviated (`openstack ser li`).
+Services: identity v3, compute v2.1, network v2.0 (with BGP, BGP VPN, FWaaS v2, VPNaaS, SFC, TaaS and
+logging), image v2, block storage v3, workflow v2 (mistral), plus quotas, limits, availability zones
+and versions. Each service follows its api-ref; what is left out is listed below.
+`openstack --help` lists the commands, `openstack help <command>` shows one. Command words can be abbreviated (`openstack ser li`).
 
 ## What is different from python-openstackclient
 
-- **Token cache.** The keystone token (with its catalog and the discovered microversions) is kept in
+- **Token cache.** The keystone token (with its catalog) is kept in
   `~/.cache/openstacg/` (mode 0600) and reused until it expires, so most commands do a single API
   call. A 401 drops the cache and authenticates again. Disable with `--no-cache` or `OS_TOKEN_CACHE=0`.
   `token revoke` and `user password set` drop it.
@@ -25,9 +25,9 @@ dynamic actions), plus quotas, limits, availability zones and versions. `opensta
   needs no keystone call. Neutron lists request only the shown columns (`fields=`). `server list`
   only fetches the images it shows, and reads flavors from the server (2.47+). `token issue` and
   `catalog list` make no call at all. Use `--timing` to see each call.
-- **Microversions.** Compute and block storage use the highest microversion supported by both the
-  client (2.100 / 3.71) and the server, unless `--os-compute-api-version` / `--os-volume-api-version`
-  is set. Commands needing a newer version say so.
+- **Microversions.** Compute and block storage requests always ask for the `latest` microversion:
+  no version discovery, no negotiation, no per-command checks. A cloud too old for a feature
+  answers with its own error. `--os-compute-api-version` / `--os-volume-api-version` are ignored.
 - **Output.** `-f table|json|yaml|value`, `-c <column>`, `--sort-column`. Tables are colored on a
   terminal (status values too) and fit the terminal width; `--color never|always` or `NO_COLOR`.
   Values are printed as JSON types (`true`, `null` → empty), not Python repr.
@@ -35,19 +35,26 @@ dynamic actions), plus quotas, limits, availability zones and versions. `opensta
 - Mistral: input, params and env values are sent as JSON objects (per the api-ref), given inline or
   as a JSON/YAML file. `event trigger update` is added (in the api-ref, missing from
   python-mistralclient).
+- **Console.** `console connect <server>` attaches the terminal to the serial console (falls back
+  to noVNC when the serial console is not enabled, or `--novnc`); on noVNC the text drawn on screen is
+  recognized and mirrored. `console screenshot <server> [--type 'root\r'] [--wait 3s]` prints the
+  noVNC screen as text. Both also take a console URL. "Ctrl+[ d" disconnects. Ported from
+  [osconsole](https://github.com/arnaudmorin/osconsole).
 - Shell completion: `source <(openstack complete)`.
 
 ## Dropped
 
 Federation (identity providers, mappings, protocols, service providers, SAML), OAuth consumers and
 tokens, EC2 credentials, trusts, registered limits, glance metadefs, object store, `project
-cleanup`, `module list`, `compute agent *` (removed from Nova), the interactive mode,
-`--extra-property`, image signing, deprecated aliases and flags.
+cleanup`, `module list`, the interactive mode, `--extra-property`, image signing, deprecated or
+removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor stats
+show`, PKI tokens...), deprecated aliases and flags.
 Auth types: password, token, v3applicationcredential, v3totp, admin_token and none (no OIDC/SAML).
 
 ## Layout
 
-- `internal/cloud`: clouds.yaml / `OS_*` config, keystone auth, token cache, endpoints, microversions.
+- `internal/cloud`: clouds.yaml / `OS_*` config, keystone auth, token cache, endpoints.
+- `internal/console`: serial (websocket) and noVNC (RFB + text recognition) console clients.
 - `internal/cli`: command registry, flag parsing, help, completion, lookups (`Find`, `FindID`,
   `ProjectID`...), output rendering.
 - `internal/svc/<service>`: the commands, one `cli.Register` per family.

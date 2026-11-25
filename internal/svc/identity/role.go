@@ -7,24 +7,25 @@ import (
 )
 
 func init() {
-	grant := func(name, help string, add bool) cli.Cmd {
+	grantFlags := []cli.Flag{
+		cli.Str("system", "Target the system scope").OneOf("all"),
+		cli.Str("domain", "Target domain (name or ID)"),
+		cli.Str("project", "Target project (name or ID)"),
+		cli.Str("user", "User (name or ID)"),
+		cli.Str("group", "Group (name or ID)"),
+		cli.Str("group-domain", "Domain the group belongs to (name or ID)"),
+		cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+		cli.Str("user-domain", "Domain the user belongs to (name or ID)"),
+		cli.Bool("inherited", "Grant is inherited by the sub-projects"),
+	}
+	grantExcl := [][]string{{"system", "domain", "project"}, {"user", "group"}}
+	grant := func(name, help, method string) cli.Cmd {
 		return cli.Cmd{
 			Name: name, Help: help,
-			Args: []cli.Arg{cli.Pos("role", "Role (name or ID)")},
-			Flags: []cli.Flag{
-				cli.Str("system", "Target the system scope").OneOf("all"),
-				cli.Str("domain", "Target domain (name or ID)"),
-				cli.Str("project", "Target project (name or ID)"),
-				cli.Str("user", "User (name or ID)"),
-				cli.Str("group", "Group (name or ID)"),
-				cli.Str("group-domain", "Domain the group belongs to (name or ID)"),
-				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
-				cli.Str("user-domain", "Domain the user belongs to (name or ID)"),
-				cli.Str("role-domain", "Domain of a domain-specific role (name or ID)"),
-				cli.Bool("inherited", "Grant is inherited by the sub-projects"),
-			},
-			Excl: [][]string{{"system", "domain", "project"}, {"user", "group"}},
-			Run:  func(c *cli.Ctx) error { return roleGrant(c, add) },
+			Args:  []cli.Arg{cli.Pos("role", "Role (name or ID)")},
+			Flags: join(grantFlags, []cli.Flag{cli.Str("role-domain", "Domain of a domain-specific role (name or ID)")}),
+			Excl:  grantExcl,
+			Run:   func(c *cli.Ctx) error { return roleGrant(c, method) },
 		}
 	}
 	roleFlags := join([]cli.Flag{
@@ -35,8 +36,9 @@ func init() {
 	impliedFlags := []cli.Flag{cli.Str("implied-role", "Role implied by <role> (name or ID)").Req()}
 
 	cli.Register("identity",
-		grant("role add", "Grant a role to a user or group on the system, a domain or a project", true),
-		grant("role remove", "Revoke a role from a user or group on the system, a domain or a project", false),
+		grant("role add", "Grant a role to a user or group on the system, a domain or a project", "PUT"),
+		grant("role remove", "Revoke a role from a user or group on the system, a domain or a project", "DELETE"),
+		grant("role check", "Check that a role is granted to a user or group (exit 1 if not)", "HEAD"),
 		cli.Cmd{
 			Name: "role create", Help: "Create a role", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("name", "New role name")},
@@ -51,25 +53,10 @@ func init() {
 			Run:   delIn(resRole, "role", "domain", roleID),
 		},
 		cli.Cmd{
-			Name: "role list", Help: "List roles", Out: cli.OutList,
-			Flags: []cli.Flag{cli.Str("domain", "List the roles of this domain (name or ID)")},
-			Run: func(c *cli.Ctx) error {
-				cols := cli.Cols("ID", "id", "Name", "name")
-				q := url.Values{}
-				if c.Has("domain") {
-					did, err := c.DomainID(c.Str("domain"))
-					if err != nil {
-						return err
-					}
-					q.Set("domain_id", did)
-					cols = cli.Cols("ID", "id", "Name", "name", "Domain", "domain_id")
-				}
-				items, err := c.GetAll(svc, "/roles", "roles", q)
-				if err != nil {
-					return err
-				}
-				return c.PrintList(items, cols)
-			},
+			Name: "role list", Help: "List roles, or the roles granted to a user or group on a target", Out: cli.OutList,
+			Flags: join([]cli.Flag{grantFlags[0], cli.Str("domain", "List the roles of this domain, or the roles granted on it with --user/--group (name or ID)")}, grantFlags[2:]),
+			Excl:  [][]string{{"system", "project"}, {"user", "group"}},
+			Run:   roleList,
 		},
 		cli.Cmd{
 			Name: "role set", Help: "Set role properties",
@@ -119,6 +106,7 @@ func init() {
 				cli.Bool("inherited", "List only inherited assignments"),
 				cli.Bool("auth-user", "List the assignments of the authenticated user"),
 				cli.Bool("auth-project", "List the assignments on the project of the token"),
+				cli.Bool("include-subtree", "With --project, also list the assignments on its sub-projects"),
 			},
 			Excl: [][]string{{"user", "group", "auth-user"}, {"domain", "project", "system", "auth-project"}},
 			Run:  roleAssignmentList,
@@ -151,14 +139,40 @@ func init() {
 			},
 		},
 		cli.Cmd{
-			Name: "implied role list", Help: "List role implications", Out: cli.OutList,
+			Name: "implied role check", Help: "Check that a role implies another one (exit 1 if not)",
+			Args: impliedArgs, Flags: impliedFlags,
 			Run: func(c *cli.Ctx) error {
-				m, err := c.Get(svc, "/role_inferences", nil)
+				path, err := impliedPath(c)
 				if err != nil {
 					return err
 				}
+				return check(c, path, "GET", c.Arg("role")+" implies "+c.Str("implied-role"), c.Arg("role")+" does not imply "+c.Str("implied-role"))
+			},
+		},
+		cli.Cmd{
+			Name: "implied role list", Help: "List role implications", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Str("role", "List only the implications of this prior role (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				var ris []M
+				if c.Has("role") {
+					id, err := roleID(c, c.Str("role"), "")
+					if err != nil {
+						return err
+					}
+					m, err := c.Get(svc, "/roles/"+url.PathEscape(id)+"/implies", nil)
+					if err != nil {
+						return err
+					}
+					ris = []M{cli.Sub(m, "role_inference")}
+				} else {
+					m, err := c.Get(svc, "/role_inferences", nil)
+					if err != nil {
+						return err
+					}
+					ris = cli.Maps(m["role_inferences"])
+				}
 				var rows []M
-				for _, ri := range cli.Maps(m["role_inferences"]) {
+				for _, ri := range ris {
 					prior := cli.Sub(ri, "prior_role")
 					for _, imp := range cli.Maps(ri["implies"]) {
 						rows = append(rows, M{"prior_id": prior["id"], "prior_name": prior["name"], "id": imp["id"], "name": imp["name"]})
@@ -191,7 +205,29 @@ func roleCreate(c *cli.Ctx) error {
 	return printObj(c, o)
 }
 
-func roleGrant(c *cli.Ctx, add bool) error {
+func roleGrant(c *cli.Ctx, method string) error {
+	prefix, suffix, err := grantPath(c)
+	if err != nil {
+		return err
+	}
+	rid, err := roleID(c, c.Arg("role"), c.Str("role-domain"))
+	if err != nil {
+		return err
+	}
+	path := prefix + "/" + url.PathEscape(rid) + suffix
+	switch method {
+	case "PUT":
+		_, err = c.Put(svc, path, nil)
+		return err
+	case "DELETE":
+		return c.Delete(svc, path)
+	}
+	return check(c, path, method, "role "+c.Arg("role")+" is granted", "role "+c.Arg("role")+" is not granted")
+}
+
+// grantPath returns the role collection of a grant target, split around the
+// role ID for OS-INHERIT paths.
+func grantPath(c *cli.Ctx) (string, string, error) {
 	actor := ""
 	switch {
 	case c.Has("user"):
@@ -199,52 +235,68 @@ func roleGrant(c *cli.Ctx, add bool) error {
 	case c.Has("group"):
 		actor = "groups"
 	default:
-		return cli.Errorf("--user or --group is required")
+		return "", "", cli.Errorf("--user or --group is required")
 	}
 	if !c.Has("system") && !c.Has("domain") && !c.Has("project") {
-		return cli.Errorf("--system, --domain or --project is required")
-	}
-	rid, err := roleID(c, c.Arg("role"), c.Str("role-domain"))
-	if err != nil {
-		return err
+		return "", "", cli.Errorf("--system, --domain or --project is required")
 	}
 	var aid string
+	var err error
 	if actor == "users" {
 		aid, err = c.UserID(c.Str("user"), c.Str("user-domain"))
 	} else {
 		aid, err = groupID(c, c.Str("group"), c.Str("group-domain"))
 	}
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	var path string
-	switch {
-	case c.Has("system"):
+	if c.Has("system") {
 		if c.Bool("inherited") {
-			return cli.Errorf("--inherited is not supported with --system")
+			return "", "", cli.Errorf("--inherited is not supported with --system")
 		}
-		path = "/system/" + actor + "/" + url.PathEscape(aid) + "/roles/" + url.PathEscape(rid)
-	default:
-		target, tid := "projects", ""
-		if c.Has("domain") {
-			target = "domains"
-			tid, err = c.DomainID(c.Str("domain"))
-		} else {
-			tid, err = c.ProjectFlag("project")
-		}
+		return "/system/" + actor + "/" + url.PathEscape(aid) + "/roles", "", nil
+	}
+	target, tid := "projects", ""
+	if c.Has("domain") {
+		target = "domains"
+		tid, err = c.DomainID(c.Str("domain"))
+	} else {
+		tid, err = c.ProjectFlag("project")
+	}
+	if err != nil {
+		return "", "", err
+	}
+	path := "/" + target + "/" + url.PathEscape(tid) + "/" + actor + "/" + url.PathEscape(aid) + "/roles"
+	if c.Bool("inherited") {
+		return "/OS-INHERIT" + path, "/inherited_to_projects", nil
+	}
+	return path, "", nil
+}
+
+func roleList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name")
+	path, q := "/roles", url.Values{}
+	if c.Has("user") || c.Has("group") {
+		prefix, suffix, err := grantPath(c)
 		if err != nil {
 			return err
 		}
-		path = "/" + target + "/" + url.PathEscape(tid) + "/" + actor + "/" + url.PathEscape(aid) + "/roles/" + url.PathEscape(rid)
-		if c.Bool("inherited") {
-			path = "/OS-INHERIT" + path + "/inherited_to_projects"
+		path = prefix + suffix
+	} else if c.Has("system") || c.Has("project") || c.Bool("inherited") {
+		return cli.Errorf("--user or --group is required")
+	} else if c.Has("domain") {
+		did, err := c.DomainID(c.Str("domain"))
+		if err != nil {
+			return err
 		}
+		q.Set("domain_id", did)
+		cols = cli.Cols("ID", "id", "Name", "name", "Domain", "domain_id")
 	}
-	if add {
-		_, err = c.Put(svc, path, nil)
+	items, err := c.GetAll(svc, path, "roles", q)
+	if err != nil {
 		return err
 	}
-	return c.Delete(svc, path)
+	return c.PrintList(items, cols)
 }
 
 func roleAssignmentList(c *cli.Ctx) error {
@@ -297,6 +349,9 @@ func roleAssignmentList(c *cli.Ctx) error {
 	}
 	if c.Bool("effective") {
 		q.Set("effective", "")
+	}
+	if c.Bool("include-subtree") {
+		q.Set("include_subtree", "true")
 	}
 	if c.Bool("inherited") {
 		q.Set("scope.OS-INHERIT:inherited_to", "projects")

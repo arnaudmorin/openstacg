@@ -59,12 +59,7 @@ func findType(c *cli.Ctx, ref string) (M, error) {
 	return o, err
 }
 
-func transferRes(c *cli.Ctx) cli.Res {
-	if c.MVAtLeast(svc, "3.55") {
-		return noFilter(res("/volume-transfers", "transfer", "transfers", "volume transfer request"))
-	}
-	return noFilter(res("/os-volume-transfer", "transfer", "transfers", "volume transfer request"))
-}
+var resTransfer = noFilter(res("/volume-transfers", "transfer", "transfers", "volume transfer request"))
 
 var projectFlags = []cli.Flag{
 	cli.Str("project", "Filter by project (name or ID) (admin only)"),
@@ -172,9 +167,6 @@ func del(r cli.Res, arg string) func(*cli.Ctx) error {
 
 func needMV(v, what string, run func(*cli.Ctx) error) func(*cli.Ctx) error {
 	return func(c *cli.Ctx) error {
-		if err := c.RequireMV(svc, v, what); err != nil {
-			return err
-		}
 		return run(c)
 	}
 }

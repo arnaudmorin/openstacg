@@ -64,8 +64,9 @@ func init() {
 				cli.Bool("force", "Upload the volume even if it is in use (with --volume)"),
 				cli.Bool("progress", "Show upload progress"),
 				cli.Bool("import", "Upload with the image import workflow (glance-direct)"),
+				cli.Str("store", "Store to upload the image data to"),
 			),
-			Excl: append(imageExcl, []string{"file", "volume"}),
+			Excl: append(imageExcl, []string{"file", "volume"}, []string{"store", "volume"}),
 			Run:  imageCreate,
 		},
 		cli.Cmd{
@@ -90,12 +91,18 @@ func init() {
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
 				cli.List("tag", "Filter by tag"),
 				cli.Bool("hidden", "List hidden images"),
+				cli.Bool("protected", "List only protected images"),
+				cli.Bool("unprotected", "List only unprotected images"),
+				cli.Int("size-min", "Filter by minimum size, in bytes"),
+				cli.Int("size-max", "Filter by maximum size, in bytes"),
+				cli.Str("created-at", "Filter by creation time, e.g. gte:2024-01-01T00:00:00Z").Meta("<op:time>"),
+				cli.Str("updated-at", "Filter by update time, e.g. lt:2024-01-01T00:00:00Z").Meta("<op:time>"),
 				cli.Bool("long", "List more fields"),
 				cli.Str("sort", "Sort keys and directions, e.g. name:asc,size:desc").Def("name:asc"),
 				cli.Int("limit", "Maximum number of images to return"),
 				cli.Str("marker", "List images after this one (name or ID)"),
 			},
-			Excl: [][]string{append(visFlags, "all")},
+			Excl: [][]string{append(visFlags, "all"), {"protected", "unprotected"}},
 			Run:  imageList,
 		},
 		cli.Cmd{
@@ -143,6 +150,7 @@ func init() {
 			Flags: []cli.Flag{
 				cli.Str("file", "Output file (default: stdout)"),
 				cli.Int("chunk-size", "Copy buffer size in bytes").Def("65536"),
+				cli.Str("range", "Only download this byte range, e.g. 0-1023").Meta("<first-last>"),
 			},
 			Run: imageSave,
 		},
@@ -244,6 +252,9 @@ func imageCreate(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if rd == nil && c.Has("store") {
+		return cli.Errorf("--store needs image data")
+	}
 	im, err := c.Post(svc, "/images", attrs)
 	if err != nil {
 		if rd != nil {
@@ -257,13 +268,17 @@ func imageCreate(c *cli.Ctx) error {
 	defer rd.Close()
 	id := cli.S(im["id"])
 	if c.Bool("import") {
-		if err := upload(c, "/images/"+id+"/stage", rd, size); err != nil {
+		if err := upload(c, "/images/"+id+"/stage", rd, size, nil); err != nil {
 			return err
 		}
-		if _, err := c.Post(svc, "/images/"+id+"/import", M{"method": M{"name": "glance-direct"}}); err != nil {
+		body := M{"method": M{"name": "glance-direct"}}
+		if st := c.Str("store"); st != "" {
+			body["stores"] = []string{st}
+		}
+		if _, err := c.Post(svc, "/images/"+id+"/import", body); err != nil {
 			return err
 		}
-	} else if err := upload(c, "/images/"+id+"/file", rd, size); err != nil {
+	} else if err := upload(c, "/images/"+id+"/file", rd, size, storeHeader(c)); err != nil {
 		return err
 	}
 	if im, err = c.Get(svc, "/images/"+id, nil); err != nil {
@@ -293,11 +308,6 @@ func createFromVolume(c *cli.Ctx) error {
 	if v, ok := attrs["protected"]; ok {
 		body["protected"] = v
 	}
-	if len(body) > 4 {
-		if err := c.RequireMV("volume", "3.1", "--public/--private/--community/--shared/--protected"); err != nil {
-			return err
-		}
-	}
 	m, err := c.Post("volume", "/volumes/"+vid+"/action", M{"os-volume_upload_image": body})
 	if err != nil {
 		return err
@@ -326,7 +336,8 @@ func imageList(c *cli.Ctx) error {
 			q.Set("visibility", v)
 		}
 	}
-	for flag, key := range map[string]string{"name": "name", "status": "status", "member-status": "member_status", "sort": "sort"} {
+	for flag, key := range map[string]string{"name": "name", "status": "status", "member-status": "member_status", "sort": "sort",
+		"size-min": "size_min", "size-max": "size_max", "created-at": "created_at", "updated-at": "updated_at"} {
 		if v := c.Str(flag); v != "" {
 			q.Set(key, v)
 		}
@@ -339,6 +350,9 @@ func imageList(c *cli.Ctx) error {
 	}
 	if c.Bool("hidden") {
 		q.Set("os_hidden", "true")
+	}
+	if c.Bool("protected") || c.Bool("unprotected") {
+		q.Set("protected", fmt.Sprint(c.Bool("protected")))
 	}
 	if c.Has("project") {
 		id, err := c.ProjectFlag("project")
@@ -432,11 +446,10 @@ func imageSet(c *cli.Ctx) error {
 	if err := imageAttrs(c, attrs); err != nil {
 		return err
 	}
-	tags := c.List("tag")
 	var im M
 	var id string
 	var err error
-	if len(attrs) > 0 || len(tags) > 0 {
+	if len(attrs) > 0 {
 		if im, err = c.Find(resImage, c.Arg("image")); err != nil {
 			return err
 		}
@@ -483,26 +496,27 @@ func imageSet(c *cli.Ctx) error {
 	for _, k := range keys {
 		ops = append(ops, op(im, k, attrs[k]))
 	}
-	if len(tags) > 0 {
-		cur := strs(im["tags"])
-		seen := map[string]bool{}
-		for _, t := range cur {
-			seen[t] = true
-		}
-		for _, t := range tags {
-			if !seen[t] {
-				seen[t] = true
-				cur = append(cur, t)
-			}
-		}
-		ops = append(ops, op(im, "tags", cur))
+	if err := patch(c, id, ops); err != nil {
+		return err
 	}
-	return patch(c, id, ops)
+	for _, t := range c.List("tag") {
+		if _, err := c.Do(svc, cloud.Req{Method: "PUT", URL: "/images/" + id + "/tags/" + url.PathEscape(t)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func imageUnset(c *cli.Ctx) error {
-	im, err := c.Find(resImage, c.Arg("image"))
-	if err != nil {
+	var im M
+	var id string
+	var err error
+	if c.Has("property") {
+		if im, err = c.Find(resImage, c.Arg("image")); err != nil {
+			return err
+		}
+		id = cli.S(im["id"])
+	} else if id, err = c.FindID(resImage, c.Arg("image")); err != nil {
 		return err
 	}
 	var ops []M
@@ -514,30 +528,16 @@ func imageUnset(c *cli.Ctx) error {
 			missing = append(missing, "property "+k)
 		}
 	}
-	if drop := c.List("tag"); len(drop) > 0 {
-		rm := map[string]bool{}
-		for _, t := range drop {
-			rm[t] = true
-		}
-		keep := []string{}
-		for _, t := range strs(im["tags"]) {
-			if rm[t] {
-				delete(rm, t)
-			} else {
-				keep = append(keep, t)
-			}
-		}
-		for _, t := range drop {
-			if rm[t] {
-				missing = append(missing, "tag "+t)
-			}
-		}
-		if len(keep) < len(strs(im["tags"])) {
-			ops = append(ops, op(im, "tags", keep))
-		}
-	}
-	if err := patch(c, cli.S(im["id"]), ops); err != nil {
+	if err := patch(c, id, ops); err != nil {
 		return err
+	}
+	for _, t := range c.List("tag") {
+		_, err := c.Do(svc, cloud.Req{Method: "DELETE", URL: "/images/" + id + "/tags/" + url.PathEscape(t)})
+		if cloud.IsNotFound(err) {
+			missing = append(missing, "tag "+t)
+		} else if err != nil {
+			return err
+		}
 	}
 	if len(missing) > 0 {
 		return cli.Errorf("image %s has no %s", c.Arg("image"), strings.Join(missing, ", "))
@@ -550,8 +550,11 @@ func imageSave(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	r, err := c.Do(svc, cloud.Req{Method: "GET", URL: "/images/" + id + "/file", Stream: true,
-		Headers: map[string]string{"Accept": "application/octet-stream"}})
+	h := map[string]string{"Accept": "application/octet-stream"}
+	if rg := c.Str("range"); rg != "" {
+		h["Range"] = "bytes=" + rg
+	}
+	r, err := c.Do(svc, cloud.Req{Method: "GET", URL: "/images/" + id + "/file", Stream: true, Headers: h})
 	if err != nil {
 		return err
 	}
@@ -585,7 +588,7 @@ func imageStage(c *cli.Ctx) error {
 		return cli.Errorf("no data: use --file or pipe the data on stdin")
 	}
 	defer rd.Close()
-	return upload(c, "/images/"+id+"/stage", rd, size)
+	return upload(c, "/images/"+id+"/stage", rd, size, nil)
 }
 
 func source(c *cli.Ctx) (io.ReadCloser, int64, error) {
@@ -612,13 +615,20 @@ func source(c *cli.Ctx) (io.ReadCloser, int64, error) {
 	return nil, 0, nil
 }
 
-func upload(c *cli.Ctx, path string, rd io.Reader, size int64) error {
+func storeHeader(c *cli.Ctx) map[string]string {
+	if st := c.Str("store"); st != "" {
+		return map[string]string{"X-Image-Meta-Store": st}
+	}
+	return nil
+}
+
+func upload(c *cli.Ctx, path string, rd io.Reader, size int64, h map[string]string) error {
 	if c.Bool("progress") && size > 0 {
 		p := &progress{r: rd, total: size, last: -1}
 		rd = p
 		defer fmt.Fprintln(os.Stderr)
 	}
-	_, err := c.Do(svc, cloud.Req{Method: "PUT", URL: path, Body: rd, CT: "application/octet-stream", Length: max(size, 0)})
+	_, err := c.Do(svc, cloud.Req{Method: "PUT", URL: path, Body: rd, CT: "application/octet-stream", Length: max(size, 0), Headers: h})
 	return err
 }
 

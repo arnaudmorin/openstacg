@@ -23,28 +23,22 @@ func fakeCloud(t *testing.T, auths *int32) *httptest.Server {
 				map[string]any{"interface": "public", "region_id": "R1", "url": srv.URL + "/compute/v2.1"}}}},
 		}})
 	})
-	mux.HandleFunc("GET /compute/v2.1/", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"version": map[string]any{"version": "2.96"}})
-	})
 	srv = httptest.NewServer(mux)
 	return srv
 }
 
-func TestTokenCacheAndMicroversion(t *testing.T) {
+func TestTokenCache(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	var auths int32
 	srv := fakeCloud(t, &auths)
 	defer srv.Close()
 	cfg := &Config{AuthType: "password", Interface: "public", RegionName: "R1", Verify: true,
-		Auth:        map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p", "project_name": "demo"},
-		APIVersions: map[string]string{}, Endpoints: map[string]string{}}
+		Auth:      map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p", "project_name": "demo"},
+		Endpoints: map[string]string{}}
 
 	s1, _ := NewSession(cfg, false, true)
 	if err := s1.Authenticate(); err != nil {
 		t.Fatal(err)
-	}
-	if mv := s1.Microversion("compute"); mv != "2.96" {
-		t.Fatalf("microversion %q", mv)
 	}
 	s2, _ := NewSession(cfg, false, true)
 	if err := s2.Authenticate(); err != nil {
@@ -52,10 +46,6 @@ func TestTokenCacheAndMicroversion(t *testing.T) {
 	}
 	if !s2.FromCache() || auths != 1 {
 		t.Fatalf("token not reused: cached=%v auths=%d", s2.FromCache(), auths)
-	}
-	n := len(s2.Timing)
-	if mv := s2.Microversion("compute"); mv != "2.96" || len(s2.Timing) != n {
-		t.Fatalf("version discovery not cached: %q, %d calls", mv, len(s2.Timing)-n)
 	}
 	if s2.ProjectID() != "p1" {
 		t.Fatalf("project %q", s2.ProjectID())
@@ -69,12 +59,6 @@ func TestTokenCacheAndMicroversion(t *testing.T) {
 	}
 	if s3.FromCache() {
 		t.Fatal("a different password must not reuse the cached token")
-	}
-}
-
-func TestVersionGE(t *testing.T) {
-	if !VersionGE("2.100", "2.96") || VersionGE("2.9", "2.10") || !VersionGE("3.0", "2.100") {
-		t.Fatal("bad comparison")
 	}
 }
 

@@ -70,8 +70,10 @@ func init() {
 				cli.Bool("no-allocation-pool", "Remove all allocation pools (with --allocation-pool: replace them)"),
 				cli.Bool("no-dns-nameservers", "Remove all DNS servers (with --dns-nameserver: replace them)"),
 				cli.Bool("no-host-route", "Remove all host routes (with --host-route: replace them)"),
+				cli.Bool("leak-routes", "Leak the subnet routes to the underlay BGP fabric (ovn-bgp extension)"),
+				cli.Bool("no-leak-routes", "Do not leak the subnet routes to the underlay BGP fabric"),
 			}, common, tagSetFlags("subnet")),
-			Excl: excl,
+			Excl: append(excl, []string{"leak-routes", "no-leak-routes"}),
 			Run:  subnetSet,
 		},
 		cli.Cmd{Name: "subnet show", Help: "Show subnet details", Out: cli.OutShow, Args: subnet, Run: show(resSubnet, "subnet")},
@@ -293,6 +295,7 @@ func subnetSet(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
+	setBool(c, attrs, "leak-routes", "no-leak-routes", "leak_routes")
 	appendTo := map[string]string{"dns_nameservers": "no-dns-nameservers", "host_routes": "no-host-route",
 		"allocation_pools": "no-allocation-pool", "service_types": ""}
 	var o M

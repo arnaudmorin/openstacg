@@ -26,9 +26,16 @@ func init() {
 		cli.Str("provider-physical-network", "Provider physical network"),
 		cli.Int("provider-segment", "VLAN ID or tunnel ID"),
 		cli.Str("dns-domain", "DNS domain (dns-integration extension)"),
+		cli.Bool("pvlan", "Enable private VLAN on the network (pvlan extension)"),
+		cli.Bool("no-pvlan", "Disable private VLAN on the network"),
+		cli.Int("evpn-vni", "EVPN VXLAN network identifier (evpn-l2 extension)"),
+		cli.Bool("auto-evpn-vni", "Use an automatically allocated EVPN VNI"),
+		cli.Bool("enable-metadata", "Enable the metadata service on the network (network-metadata extension)"),
+		cli.Bool("disable-metadata", "Disable the metadata service on the network"),
 	}
 	excl := [][]string{{"enable", "disable"}, {"share", "no-share"}, {"enable-port-security", "disable-port-security"},
-		{"external", "internal"}, {"default", "no-default"}}
+		{"external", "internal"}, {"default", "no-default"}, {"pvlan", "no-pvlan"}, {"evpn-vni", "auto-evpn-vni"},
+		{"enable-metadata", "disable-metadata"}}
 
 	cli.Register("network",
 		cli.Cmd{
@@ -62,16 +69,26 @@ func init() {
 				cli.Str("provider-physical-network", "Filter by provider physical network"),
 				cli.Str("provider-segment", "Filter by VLAN ID or tunnel ID"),
 				cli.Str("agent", "List networks hosted by this DHCP agent (ID)"),
+				cli.Bool("pvlan", "List private VLAN networks"),
+				cli.Bool("no-pvlan", "List non private VLAN networks"),
 			}, projectFlags, tagFilterFlags("network")),
-			Excl: [][]string{{"external", "internal"}, {"enable", "disable"}, {"share", "no-share"}},
+			Excl: [][]string{{"external", "internal"}, {"enable", "disable"}, {"share", "no-share"}, {"pvlan", "no-pvlan"}},
 			Run:  networkList,
 		},
 		cli.Cmd{
 			Name: "network set", Help: "Set network properties",
-			Args:  []cli.Arg{cli.Pos("network", "Network (name or ID)")},
-			Flags: join([]cli.Flag{cli.Str("name", "New name"), cli.Bool("no-qos-policy", "Remove the QoS policy")}, common, tagSetFlags("network")),
-			Excl:  append(excl, []string{"qos-policy", "no-qos-policy"}),
-			Run:   networkSet,
+			Args: []cli.Arg{cli.Pos("network", "Network (name or ID)")},
+			Flags: join([]cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Bool("no-qos-policy", "Remove the QoS policy"),
+				cli.Bool("no-evpn-vni", "Remove the EVPN VNI"),
+				cli.Str("evpn-rt", "EVPN BGP route target, e.g. 64512:100 (admin only)"),
+				cli.Bool("no-evpn-rt", "Remove the EVPN route target"),
+				cli.Bool("inherit-metadata", "Use the deployment default for the metadata service"),
+			}, common, tagSetFlags("network")),
+			Excl: append(excl, []string{"qos-policy", "no-qos-policy"}, []string{"evpn-vni", "auto-evpn-vni", "no-evpn-vni"},
+				[]string{"evpn-rt", "no-evpn-rt"}, []string{"enable-metadata", "disable-metadata", "inherit-metadata"}),
+			Run: networkSet,
 		},
 		cli.Cmd{Name: "network show", Help: "Show network details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("network", "Network (name or ID)")}, Run: show(resNetwork, "network")},
 		cli.Cmd{
@@ -104,6 +121,18 @@ func networkAttrs(c *cli.Ctx) (M, error) {
 	setStr(c, attrs, "provider-physical-network", "provider:physical_network")
 	setInt(c, attrs, "provider-segment", "provider:segmentation_id")
 	setStr(c, attrs, "dns-domain", "dns_domain")
+	setBool(c, attrs, "pvlan", "no-pvlan", "pvlan")
+	setInt(c, attrs, "evpn-vni", "evpn_vni")
+	setStr(c, attrs, "evpn-rt", "evpn_rt")
+	setBool(c, attrs, "enable-metadata", "disable-metadata", "metadata_enabled")
+	for _, x := range []struct {
+		flag, key string
+		v         any
+	}{{"auto-evpn-vni", "evpn_vni", 0}, {"no-evpn-vni", "evpn_vni", nil}, {"no-evpn-rt", "evpn_rt", nil}, {"inherit-metadata", "metadata_enabled", nil}} {
+		if c.Bool(x.flag) {
+			attrs[x.key] = x.v
+		}
+	}
 	if c.Has("qos-policy") {
 		id, err := c.FindID(resQoSPolicy, c.Str("qos-policy"))
 		if err != nil {
@@ -152,19 +181,33 @@ func networkCreate(c *cli.Ctx) error {
 }
 
 func networkSet(c *cli.Ctx) error {
-	o, err := c.Find(resNetwork, c.Arg("network"))
-	if err != nil {
-		return err
-	}
-	id := cli.S(o["id"])
 	attrs, err := networkAttrs(c)
 	if err != nil {
 		return err
 	}
+	tags := c.Has("tag") || c.Has("no-tag")
+	if len(attrs) == 0 && !tags {
+		return nil
+	}
+	var o M
+	if tags {
+		o, err = c.Find(resNetwork, c.Arg("network"))
+	} else {
+		var id string
+		id, err = c.FindID(resNetwork, c.Arg("network"))
+		o = M{"id": id}
+	}
+	if err != nil {
+		return err
+	}
+	id := cli.S(o["id"])
 	if len(attrs) > 0 {
 		if _, err := update(c, resNetwork, id, attrs); err != nil {
 			return err
 		}
+	}
+	if !tags {
+		return nil
 	}
 	return applyTags(c, "/networks/"+id, o, false)
 }
@@ -197,6 +240,7 @@ func networkList(c *cli.Ctx) error {
 	boolQuery(c, q, "external", "internal", "router:external")
 	boolQuery(c, q, "enable", "disable", "admin_state_up")
 	boolQuery(c, q, "share", "no-share", "shared")
+	boolQuery(c, q, "pvlan", "no-pvlan", "pvlan")
 	for flag, key := range map[string]string{"status": "status", "provider-network-type": "provider:network_type",
 		"provider-physical-network": "provider:physical_network", "provider-segment": "provider:segmentation_id"} {
 		if v := c.Str(flag); v != "" {

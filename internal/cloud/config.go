@@ -12,18 +12,17 @@ import (
 )
 
 type Config struct {
-	Name        string
-	AuthType    string
-	Auth        map[string]string
-	RegionName  string
-	Interface   string
-	Verify      bool
-	CACert      string
-	Cert        string
-	Key         string
-	APIVersions map[string]string
-	Endpoints   map[string]string
-	DefaultDom  string
+	Name       string
+	AuthType   string
+	Auth       map[string]string
+	RegionName string
+	Interface  string
+	Verify     bool
+	CACert     string
+	Cert       string
+	Key        string
+	Endpoints  map[string]string
+	DefaultDom string
 }
 
 // AuthKeys are the clouds.yaml "auth" keys, also accepted as OS_* and --os-*.
@@ -34,8 +33,6 @@ var AuthKeys = []string{
 	"application_credential_id", "application_credential_name", "application_credential_secret",
 	"passcode",
 }
-
-var apiServices = []string{"compute", "identity", "image", "network", "volume"}
 
 func configDirs() []string {
 	var dirs []string
@@ -120,7 +117,7 @@ func truthy(s string) bool {
 }
 
 // Load resolves the configuration. opts holds the global command line
-// options (auth keys, "cloud", "region_name", "<svc>_api_version", ...).
+// options (auth keys, "cloud", "region_name", ...).
 func Load(opts map[string]string) (*Config, error) {
 	env := envOS()
 	cloudName := opts["cloud"]
@@ -150,7 +147,7 @@ func Load(opts map[string]string) (*Config, error) {
 			}
 		}
 	}
-	c := &Config{Name: cloudName, Auth: map[string]string{}, APIVersions: map[string]string{}, Endpoints: map[string]string{}, Verify: true}
+	c := &Config{Name: cloudName, Auth: map[string]string{}, Endpoints: map[string]string{}, Verify: true}
 	auth, _ := cfg["auth"].(map[string]any)
 	for k, v := range auth {
 		c.Auth[k] = str(v)
@@ -196,14 +193,6 @@ func Load(opts map[string]string) (*Config, error) {
 	c.Key = get("key")
 	if v := str(cfg["verify"]); strings.EqualFold(v, "false") || truthy(env["insecure"]) || truthy(opts["insecure"]) {
 		c.Verify = false
-	}
-	for _, svc := range apiServices {
-		key := svc + "_api_version"
-		if v := get(key); v != "" {
-			c.APIVersions[svc] = v
-		} else if v := env[key]; v != "" {
-			c.APIVersions[svc] = v
-		}
 	}
 	for k, v := range cfg {
 		if s, ok := strings.CutSuffix(k, "_endpoint_override"); ok {

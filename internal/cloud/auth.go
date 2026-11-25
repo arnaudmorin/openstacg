@@ -227,10 +227,9 @@ func dig(m map[string]any, keys ...string) any {
 }
 
 type cacheEntry struct {
-	Token    string            `json:"token"`
-	AuthURL  string            `json:"auth_url"`
-	Body     map[string]any    `json:"body"`
-	Versions map[string]string `json:"versions,omitempty"`
+	Token   string         `json:"token"`
+	AuthURL string         `json:"auth_url"`
+	Body    map[string]any `json:"body"`
 }
 
 func cacheDir() string {
@@ -272,9 +271,6 @@ func (s *Session) loadCache() bool {
 		return false
 	}
 	s.authURL = e.AuthURL
-	for k, v := range e.Versions {
-		s.versions[k] = v
-	}
 	s.cached = true
 	return true
 }
@@ -283,7 +279,7 @@ func (s *Session) saveCache() {
 	if !s.Cache || s.token == "" {
 		return
 	}
-	data, err := json.Marshal(cacheEntry{Token: s.token, AuthURL: s.authURL, Body: s.tok, Versions: s.versions})
+	data, err := json.Marshal(cacheEntry{Token: s.token, AuthURL: s.authURL, Body: s.tok})
 	if err != nil {
 		return
 	}

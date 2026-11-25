@@ -49,19 +49,16 @@ func init() {
 		},
 		cli.Cmd{
 			Name: "server show", Help: "Show server details", Out: cli.OutShow, Args: []cli.Arg{srvArg},
-			Flags: []cli.Flag{cli.Bool("diagnostics", "Show server diagnostics"), cli.Bool("topology", "Include the NUMA topology (2.78)")},
+			Flags: []cli.Flag{cli.Bool("diagnostics", "Show server diagnostics"), cli.Bool("topology", "Include the NUMA topology")},
 			Excl:  [][]string{{"diagnostics", "topology"}},
 			Run:   srvShow,
 		},
 		cli.Cmd{
 			Name: "server lock", Help: "Lock server(s)", Args: []cli.Arg{srvArgs},
-			Flags: []cli.Flag{cli.Str("reason", "Reason for locking the server(s) (2.73)")},
+			Flags: []cli.Flag{cli.Str("reason", "Reason for locking the server(s)")},
 			Run: func(c *cli.Ctx) error {
 				var arg any
 				if c.Has("reason") {
-					if err := c.RequireMV(svc, "2.73", "--reason"); err != nil {
-						return err
-					}
 					arg = M{"locked_reason": c.Str("reason")}
 				}
 				return srvEach(c, func(id string) error { return srvAction(c, id, "lock", arg) })
@@ -223,9 +220,6 @@ func srvShow(c *cli.Ctx) error {
 		return c.PrintObj(d)
 	}
 	if c.Bool("topology") {
-		if err := c.RequireMV(svc, "2.78", "--topology"); err != nil {
-			return err
-		}
 		t, err := c.Get(svc, "/servers/"+id+"/topology", nil)
 		if err != nil {
 			return err

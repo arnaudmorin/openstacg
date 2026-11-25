@@ -19,6 +19,7 @@ var qosRuleParams = map[string][]string{
 	"dscp-marking":        {"dscp_mark"},
 	"minimum-bandwidth":   {"min_kbps", "direction"},
 	"minimum-packet-rate": {"min_kpps", "direction"},
+	"packet-rate-limit":   {"max_kpps", "max_burst_kpps", "direction"},
 }
 
 var qosRBACTypes = map[string]cli.Res{
@@ -33,6 +34,8 @@ func init() {
 		cli.Int("dscp-mark", "DSCP mark: 0 or an even number from 8 to 56, except 42, 44, 50, 52 and 54"),
 		cli.Int("min-kbps", "Minimum guaranteed bandwidth in kbps"),
 		cli.Int("min-kpps", "Minimum guaranteed packet rate in kpps"),
+		cli.Int("max-kpps", "Maximum packet rate in kpps"),
+		cli.Int("max-burst-kpps", "Maximum packet burst in kpps"),
 		cli.Bool("ingress", "Ingress traffic direction from the project point of view"),
 		cli.Bool("egress", "Egress traffic direction from the project point of view"),
 		cli.Bool("any", "Any traffic direction (minimum-packet-rate rules only)"),
@@ -138,7 +141,7 @@ func init() {
 		cli.Cmd{
 			Name: "network qos rule create", Help: "Create a network QoS rule", Out: cli.OutShow,
 			Args:  policyArgs,
-			Flags: append([]cli.Flag{cli.Str("type", "QoS rule type").Req().OneOf("minimum-bandwidth", "minimum-packet-rate", "dscp-marking", "bandwidth-limit")}, ruleFlags...),
+			Flags: append([]cli.Flag{cli.Str("type", "QoS rule type").Req().OneOf("minimum-bandwidth", "minimum-packet-rate", "dscp-marking", "bandwidth-limit", "packet-rate-limit")}, ruleFlags...),
 			Excl:  ruleExcl,
 			Run:   qosRuleCreate,
 		},
@@ -160,7 +163,7 @@ func init() {
 					return err
 				}
 				return c.PrintList(cli.Maps(p["rules"]), cli.Cols("ID", "id", "QoS Policy ID", "qos_policy_id", "Type", "type",
-					"Max Kbps", "max_kbps", "Max Burst Kbits", "max_burst_kbps", "Min Kbps", "min_kbps", "Min Kpps", "min_kpps",
+					"Max Kbps", "max_kbps", "Max Burst Kbits", "max_burst_kbps", "Min Kbps", "min_kbps", "Min Kpps", "min_kpps", "Max Kpps", "max_kpps", "Max Burst Kpps", "max_burst_kpps",
 					"DSCP mark", "dscp_mark", "Direction", "direction"))
 			},
 		},
@@ -362,7 +365,7 @@ func qosPolicyAttrs(c *cli.Ctx) M {
 
 func qosRuleAttrs(c *cli.Ctx, typ string, create bool) (M, error) {
 	attrs := M{}
-	for _, f := range [][2]string{{"max-kbps", "max_kbps"}, {"max-burst-kbits", "max_burst_kbps"}, {"dscp-mark", "dscp_mark"}, {"min-kbps", "min_kbps"}, {"min-kpps", "min_kpps"}} {
+	for _, f := range [][2]string{{"max-kbps", "max_kbps"}, {"max-burst-kbits", "max_burst_kbps"}, {"dscp-mark", "dscp_mark"}, {"min-kbps", "min_kbps"}, {"min-kpps", "min_kpps"}, {"max-kpps", "max_kpps"}, {"max-burst-kpps", "max_burst_kpps"}} {
 		setInt(c, attrs, f[0], f[1])
 	}
 	for _, d := range []string{"ingress", "egress", "any"} {

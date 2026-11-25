@@ -2,6 +2,7 @@ package identity
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 
@@ -307,4 +308,25 @@ func join(s ...[]cli.Flag) []cli.Flag {
 		out = append(out, x...)
 	}
 	return out
+}
+
+// check prints yes when path exists and fails with exit code 1 on a 404.
+func check(c *cli.Ctx, path, method, yes, no string) error {
+	r, err := c.Do(svc, cloud.Req{Method: method, URL: path, OK: []int{200, 204, 404}})
+	if err != nil {
+		return err
+	}
+	if r.Status == 404 {
+		return &cli.ExitError{Code: 1, Msg: no}
+	}
+	fmt.Fprintln(c.Out, yes)
+	return nil
+}
+
+func putOrDelete(c *cli.Ctx, path string, put bool) error {
+	if put {
+		_, err := c.Put(svc, path, nil)
+		return err
+	}
+	return c.Delete(svc, path)
 }

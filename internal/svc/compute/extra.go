@@ -14,7 +14,7 @@ func init() {
 	srvArg := cli.Pos("server", "Server (name or ID)")
 	migArgs := []cli.Arg{srvArg, cli.Pos("migration", "Migration (ID or UUID)")}
 	volSet := cli.Cmd{
-		Help: "Update a volume attachment (microversion 2.85)",
+		Help: "Update a volume attachment",
 		Args: []cli.Arg{srvArg, cli.Pos("volume", "Volume (name or ID)")},
 		Flags: []cli.Flag{
 			cli.Bool("delete-on-termination", "Delete the volume when the server is destroyed"),
@@ -34,9 +34,9 @@ func init() {
 			Name: "server group create", Help: "Create a server group", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("name", "New server group name")},
 			Flags: []cli.Flag{
-				cli.Str("policy", "Scheduling policy (soft-* need microversion 2.15)").Def("affinity").
+				cli.Str("policy", "Scheduling policy").Def("affinity").
 					OneOf("affinity", "anti-affinity", "soft-affinity", "soft-anti-affinity"),
-				cli.KV("rule", "Policy rule, e.g. max_server_per_host=2 (microversion 2.64)"),
+				cli.KV("rule", "Policy rule, e.g. max_server_per_host=2"),
 			},
 			Run: sgCreate,
 		},
@@ -65,10 +65,10 @@ func init() {
 			Args: []cli.Arg{srvArg},
 			Flags: []cli.Flag{
 				cli.Bool("long", "List more fields"),
-				cli.Str("changes-since", "Only actions changed at or after this ISO 8601 time (microversion 2.58)"),
-				cli.Str("changes-before", "Only actions changed at or before this ISO 8601 time (microversion 2.66)"),
-				cli.Int("limit", "Maximum number of actions to return (microversion 2.58)"),
-				cli.Str("marker", "Last request ID of the previous page (microversion 2.58)"),
+				cli.Str("changes-since", "Only actions changed at or after this ISO 8601 time"),
+				cli.Str("changes-before", "Only actions changed at or before this ISO 8601 time"),
+				cli.Int("limit", "Maximum number of actions to return"),
+				cli.Str("marker", "Last request ID of the previous page"),
 			},
 			Run: evtList,
 		},
@@ -95,26 +95,26 @@ func init() {
 				cli.Str("host", "Filter by source or destination host"),
 				cli.Str("status", "Filter by status"),
 				cli.Str("type", "Filter by type").OneOf("evacuation", "live-migration", "cold-migration", "resize"),
-				cli.Int("limit", "Maximum number of migrations to return (microversion 2.59)"),
-				cli.Str("marker", "Last migration UUID of the previous page (microversion 2.59)"),
-				cli.Str("changes-since", "Only migrations changed at or after this ISO 8601 time (microversion 2.59)"),
-				cli.Str("changes-before", "Only migrations changed at or before this ISO 8601 time (microversion 2.66)"),
-				cli.Str("project", "Filter by project (name or ID, microversion 2.80)"),
+				cli.Int("limit", "Maximum number of migrations to return"),
+				cli.Str("marker", "Last migration UUID of the previous page"),
+				cli.Str("changes-since", "Only migrations changed at or after this ISO 8601 time"),
+				cli.Str("changes-before", "Only migrations changed at or before this ISO 8601 time"),
+				cli.Str("project", "Filter by project (name or ID)"),
 				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
-				cli.Str("user", "Filter by user (name or ID, microversion 2.80)"),
+				cli.Str("user", "Filter by user (name or ID)"),
 				cli.Str("user-domain", "Domain the user belongs to (name or ID)"),
 			},
 			Run: migList,
 		},
-		cli.Cmd{Name: "server migration show", Help: "Show an in-progress live migration (microversion 2.24)", Out: cli.OutShow, Args: migArgs, Run: migShow},
-		cli.Cmd{Name: "server migration abort", Help: "Abort an in-progress live migration (microversion 2.24)", Args: migArgs, Run: func(c *cli.Ctx) error {
+		cli.Cmd{Name: "server migration show", Help: "Show an in-progress live migration", Out: cli.OutShow, Args: migArgs, Run: migShow},
+		cli.Cmd{Name: "server migration abort", Help: "Abort an in-progress live migration", Args: migArgs, Run: func(c *cli.Ctx) error {
 			sid, mid, err := migIDs(c, "2.24")
 			if err != nil {
 				return err
 			}
 			return c.Delete(svc, "/servers/"+sid+"/migrations/"+mid)
 		}},
-		cli.Cmd{Name: "server migration force complete", Help: "Force an in-progress live migration to complete (microversion 2.22)", Args: migArgs, Run: func(c *cli.Ctx) error {
+		cli.Cmd{Name: "server migration force complete", Help: "Force an in-progress live migration to complete", Args: migArgs, Run: func(c *cli.Ctx) error {
 			sid, mid, err := migIDs(c, "2.22")
 			if err != nil {
 				return err
@@ -139,31 +139,17 @@ func init() {
 }
 
 func sgCreate(c *cli.Ctx) error {
-	p := c.Str("policy")
-	if p == "soft-affinity" || p == "soft-anti-affinity" {
-		if err := c.RequireMV(svc, "2.15", "policy "+p); err != nil {
-			return err
-		}
-	}
-	if err := xtraMV(c, "2.64", "rule"); err != nil {
-		return err
-	}
-	body := M{"name": c.Arg("name")}
-	if c.MVAtLeast(svc, "2.64") {
-		body["policy"] = p
-		if r := c.KV("rule"); r != nil {
-			rules := M{}
-			for k, v := range r {
-				if n, err := strconv.Atoi(v); err == nil {
-					rules[k] = n
-				} else {
-					rules[k] = v
-				}
+	body := M{"name": c.Arg("name"), "policy": c.Str("policy")}
+	if r := c.KV("rule"); r != nil {
+		rules := M{}
+		for k, v := range r {
+			if n, err := strconv.Atoi(v); err == nil {
+				rules[k] = n
+			} else {
+				rules[k] = v
 			}
-			body["rules"] = rules
 		}
-	} else {
-		body["policies"] = []string{p}
+		body["rules"] = rules
 	}
 	m, err := c.Post(svc, "/os-server-groups", M{"server_group": body})
 	if err != nil {
@@ -186,10 +172,7 @@ func sgList(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	cols := cli.Cols("ID", "id", "Name", "name", "Policies", "policies")
-	if c.MVAtLeast(svc, "2.64") {
-		cols[2] = cli.Col{Title: "Policy", Key: "policy"}
-	}
+	cols := cli.Cols("ID", "id", "Name", "name", "Policy", "policy")
 	if c.Bool("long") {
 		cols = append(cols, cli.Cols("Members", "members", "Project Id", "project_id", "User Id", "user_id")...)
 	}
@@ -205,12 +188,6 @@ func xtraQuery(c *cli.Ctx, q url.Values, flags ...string) {
 }
 
 func evtList(c *cli.Ctx) error {
-	if err := xtraMV(c, "2.58", "limit", "marker", "changes-since"); err != nil {
-		return err
-	}
-	if err := xtraMV(c, "2.66", "changes-before"); err != nil {
-		return err
-	}
 	sid, err := c.FindID(resServer, c.Arg("server"))
 	if err != nil {
 		return err
@@ -233,15 +210,6 @@ func evtList(c *cli.Ctx) error {
 }
 
 func migList(c *cli.Ctx) error {
-	if err := xtraMV(c, "2.59", "limit", "marker", "changes-since"); err != nil {
-		return err
-	}
-	if err := xtraMV(c, "2.66", "changes-before"); err != nil {
-		return err
-	}
-	if err := xtraMV(c, "2.80", "project", "user"); err != nil {
-		return err
-	}
 	q := url.Values{}
 	xtraQuery(c, q, "host", "status", "limit", "marker", "changes-since", "changes-before")
 	if c.Has("server") {
@@ -279,19 +247,9 @@ func migList(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	var cols []cli.Col
-	if c.MVAtLeast(svc, "2.23") {
-		cols = cli.Cols("Id", "id")
-	}
-	if c.MVAtLeast(svc, "2.59") {
-		cols = append(cols, cli.Cols("UUID", "uuid")...)
-	}
-	cols = append(cols, cli.Cols("Source Node", "source_node", "Dest Node", "dest_node", "Source Compute", "source_compute",
+	cols := cli.Cols("Id", "id", "UUID", "uuid", "Source Node", "source_node", "Dest Node", "dest_node", "Source Compute", "source_compute",
 		"Dest Compute", "dest_compute", "Dest Host", "dest_host", "Status", "status", "Server UUID", "instance_uuid",
-		"Old Flavor", "old_instance_type_id", "New Flavor", "new_instance_type_id")...)
-	if c.MVAtLeast(svc, "2.23") {
-		cols = append(cols, cli.Cols("Type", "migration_type")...)
-	}
+		"Old Flavor", "old_instance_type_id", "New Flavor", "new_instance_type_id", "Type", "migration_type")
 	if c.Has("project") {
 		cols = append(cols, cli.Cols("Project", "project_id")...)
 	}
@@ -303,16 +261,10 @@ func migList(c *cli.Ctx) error {
 }
 
 func migLookup(c *cli.Ctx, mv string) (sid, mig string, byUUID bool, err error) {
-	if err = c.RequireMV(svc, mv, c.Cmd.Name); err != nil {
-		return
-	}
 	mig = c.Arg("migration")
 	if _, e := strconv.ParseUint(mig, 10, 64); e != nil {
 		if !cli.IsID(mig) {
 			return "", "", false, cli.Errorf("<migration> must be an ID or a UUID")
-		}
-		if err = c.RequireMV(svc, "2.59", "migration UUID"); err != nil {
-			return
 		}
 		byUUID = true
 	}
@@ -373,29 +325,14 @@ func volList(c *cli.Ctx) error {
 	if err != nil {
 		return err
 	}
-	var cols []cli.Col
-	if !c.MVAtLeast(svc, "2.89") {
-		cols = cli.Cols("ID", "id")
-	}
-	cols = append(cols, cli.Cols("Device", "device", "Server ID", "serverId", "Volume ID", "volumeId")...)
-	if c.MVAtLeast(svc, "2.70") {
-		cols = append(cols, cli.Cols("Tag", "tag")...)
-	}
-	if c.MVAtLeast(svc, "2.79") {
-		cols = append(cols, cli.Cols("Delete On Termination?", "delete_on_termination")...)
-	}
-	if c.MVAtLeast(svc, "2.89") {
-		cols = append(cols, cli.Cols("Attachment ID", "attachment_id", "BlockDeviceMapping UUID", "bdm_uuid")...)
-	}
+	cols := cli.Cols("Device", "device", "Server ID", "serverId", "Volume ID", "volumeId", "Tag", "tag",
+		"Delete On Termination?", "delete_on_termination", "Attachment ID", "attachment_id", "BlockDeviceMapping UUID", "bdm_uuid")
 	return c.PrintList(items, cols)
 }
 
 func volSetRun(c *cli.Ctx) error {
 	if !c.Has("delete-on-termination") && !c.Has("preserve-on-termination") {
 		return nil
-	}
-	if err := c.RequireMV(svc, "2.85", "--delete-on-termination/--preserve-on-termination"); err != nil {
-		return err
 	}
 	sid, err := c.FindID(resServer, c.Arg("server"))
 	if err != nil {
