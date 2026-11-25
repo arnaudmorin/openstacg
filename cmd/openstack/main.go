@@ -1,13 +1,15 @@
-// Command openstack is a Go port of python-openstackclient.
 package main
 
 import (
 	"os"
 
-	"gopenstackclient/internal/app"
-	_ "gopenstackclient/internal/svc/all"
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/all"
 )
 
+var version = "dev"
+
 func main() {
-	os.Exit(app.New().Run(os.Args[1:]))
+	cli.Version = version
+	os.Exit(cli.Main(os.Args[1:]))
 }

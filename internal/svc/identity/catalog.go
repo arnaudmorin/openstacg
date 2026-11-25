@@ -1,700 +1,647 @@
 package identity
 
 import (
-	"encoding/json"
 	"net/url"
-	"os"
-	"regexp"
 	"strings"
-	"time"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
 func init() {
-	r := app.Register
-	r("access rule delete", accessRuleDelete)
-	r("access rule list", accessRuleList)
-	r("access rule show", accessRuleShow)
-	r("application credential create", appCredCreate)
-	r("application credential delete", appCredDelete)
-	r("application credential list", appCredList)
-	r("application credential show", appCredShow)
-	r("catalog list", catalogList)
-	r("catalog show", catalogShow)
-	r("credential create", credentialCreate)
-	r("credential delete", credentialDelete)
-	r("credential list", credentialList)
-	r("credential set", credentialSet)
-	r("credential show", credentialShow)
-	r("endpoint add project", func(c *app.Ctx) (any, error) { return endpointProject(c, true) })
-	r("endpoint remove project", func(c *app.Ctx) (any, error) { return endpointProject(c, false) })
-	r("endpoint create", endpointCreate)
-	r("endpoint delete", endpointDelete)
-	r("endpoint list", endpointList)
-	r("endpoint set", endpointSet)
-	r("endpoint show", endpointShow)
-	r("region create", regionCreate)
-	r("region delete", regionDelete)
-	r("region list", regionList)
-	r("region set", regionSet)
-	r("region show", regionShow)
-	r("service create", serviceCreate)
-	r("service delete", serviceDelete)
-	r("service list", serviceList)
-	r("service set", serviceSet)
-	r("service show", serviceShow)
-}
-
-// ---------------- access rules ----------------
-
-func accessRuleDelete(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	failed := 0
-	items := c.Args.List("access_rule")
-	for _, ac := range items {
-		_, err := c.GetKey(svc, "/users/"+uid+"/access_rules/"+ac, "access_rule", nil)
-		if err == nil {
-			err = c.Delete(svc, "/users/"+uid+"/access_rules/"+ac)
-		}
-		if err != nil {
-			failed++
-			c.Error("Failed to delete access rule with ID '%s': %s", ac, err)
+	ifaces := []string{"admin", "public", "internal"}
+	epProject := func(name, help string, add bool) cli.Cmd {
+		return cli.Cmd{
+			Name: name, Help: help,
+			Args:  []cli.Arg{cli.Pos("endpoint", "Endpoint (ID)"), cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				pid, err := c.ProjectID(c.Arg("project"), c.Str("project-domain"))
+				if err != nil {
+					return err
+				}
+				return putOrDelete(c, "/OS-EP-FILTER/projects/"+url.PathEscape(pid)+"/endpoints/"+url.PathEscape(c.Arg("endpoint")), add)
+			},
 		}
 	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d access rules failed to delete.", failed, len(items))
+	epgProject := func(name, help string, add bool) cli.Cmd {
+		return cli.Cmd{
+			Name: name, Help: help,
+			Args:  []cli.Arg{cli.Pos("endpointgroup", "Endpoint group (name or ID)"), cli.Pos("project", "Project (name or ID)")},
+			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				gid, err := c.FindID(resEPGroup, c.Arg("endpointgroup"))
+				if err != nil {
+					return err
+				}
+				pid, err := c.ProjectID(c.Arg("project"), c.Str("project-domain"))
+				if err != nil {
+					return err
+				}
+				return putOrDelete(c, resEPGroup.Path+"/"+url.PathEscape(gid)+"/projects/"+url.PathEscape(pid), add)
+			},
+		}
 	}
-	return nil, nil
+	regionFlags := []cli.Flag{cli.Str("parent-region", "Parent region ID"), cli.Str("description", "Region description")}
+	serviceFlags := []cli.Flag{
+		cli.Str("name", "Service name"),
+		cli.Str("description", "Service description"),
+		cli.Bool("enable", "Enable service"),
+		cli.Bool("disable", "Disable service"),
+	}
+	limitID := []cli.Arg{cli.Pos("limit-id", "Limit ID")}
+
+	cli.Register("identity",
+		cli.Cmd{
+			Name: "catalog list", Help: "List the services of the token catalog", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				cols := cli.Cols("Name", "name", "Type", "type", "Endpoints", "endpoints")
+				cols[2].Fmt = func(v any, _ M) any { return endpointsText(v) }
+				cat, err := catalog(c)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(cat, cols)
+			},
+		},
+		cli.Cmd{
+			Name: "catalog show", Help: "Show a service of the token catalog", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("service", "Service (type or name)")},
+			Run: func(c *cli.Ctx) error {
+				want := c.Arg("service")
+				cat, err := catalog(c)
+				if err != nil {
+					return err
+				}
+				for _, s := range cat {
+					if cli.S(s["type"]) == want || cli.S(s["name"]) == want {
+						return c.PrintPairs("endpoints", endpointsText(s["endpoints"]), "id", s["id"], "name", s["name"], "type", s["type"])
+					}
+				}
+				return &cli.NotFoundError{What: "service in the catalog", Ref: want}
+			},
+		},
+
+		epProject("endpoint add project", "Associate a project to an endpoint", true),
+		epProject("endpoint remove project", "Dissociate a project from an endpoint", false),
+		cli.Cmd{
+			Name: "endpoint create", Help: "Create an endpoint", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("service", "Service (type, name or ID)"), cli.Pos("interface", "Interface: admin, public or internal"), cli.Pos("url", "Endpoint URL")},
+			Flags: []cli.Flag{
+				cli.Str("region", "Region ID"),
+				cli.Bool("enable", "Enable endpoint (default)"),
+				cli.Bool("disable", "Disable endpoint"),
+			},
+			Excl: [][]string{{"enable", "disable"}},
+			Run:  endpointCreate,
+		},
+		cli.Cmd{Name: "endpoint delete", Help: "Delete endpoints", Args: []cli.Arg{cli.PosMany("endpoint", "Endpoint (ID)")}, Run: delIDs(resEndpoint, "endpoint")},
+		cli.Cmd{
+			Name: "endpoint list", Help: "List endpoints", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("service", "Filter by service (type, name or ID)"),
+				cli.Str("interface", "Filter by interface").OneOf(ifaces...),
+				cli.Str("region", "Filter by region ID"),
+				cli.Str("endpoint", "List the projects associated to this endpoint (ID)"),
+				cli.Str("project", "List the endpoints associated to this project (name or ID)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+			},
+			Excl: [][]string{{"endpoint", "project"}},
+			Run:  endpointList,
+		},
+		cli.Cmd{
+			Name: "endpoint set", Help: "Set endpoint properties",
+			Args: []cli.Arg{cli.Pos("endpoint", "Endpoint (ID)")},
+			Flags: []cli.Flag{
+				cli.Str("region", "New region ID"),
+				cli.Str("interface", "New interface").OneOf(ifaces...),
+				cli.Str("url", "New URL"),
+				cli.Str("service", "New service (type, name or ID)"),
+				cli.Bool("enable", "Enable endpoint"),
+				cli.Bool("disable", "Disable endpoint"),
+			},
+			Excl: [][]string{{"enable", "disable"}},
+			Run: func(c *cli.Ctx) error {
+				attrs, err := endpointAttrs(c)
+				if err != nil {
+					return err
+				}
+				_, err = patch(c, resEndpoint, c.Arg("endpoint"), attrs)
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "endpoint show", Help: "Show endpoint details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("endpoint", "Endpoint (ID)")},
+			Run: func(c *cli.Ctx) error {
+				e, err := c.Find(resEndpoint, c.Arg("endpoint"))
+				if err != nil {
+					return err
+				}
+				s, err := c.GetRes(resService, cli.S(e["service_id"]))
+				if err != nil {
+					return err
+				}
+				return endpointShow(c, e, s)
+			},
+		},
+
+		epgProject("endpoint group add project", "Add a project to an endpoint group", true),
+		epgProject("endpoint group remove project", "Remove a project from an endpoint group", false),
+		cli.Cmd{
+			Name: "endpoint group create", Help: "Create an endpoint group", Out: cli.OutShow,
+			Args:  []cli.Arg{cli.Pos("name", "Endpoint group name"), cli.Pos("filters", "JSON filters, or a file containing them")},
+			Flags: []cli.Flag{cli.Str("description", "Endpoint group description")},
+			Run: func(c *cli.Ctx) error {
+				f, err := readJSON(c.Arg("filters"))
+				if err != nil {
+					return err
+				}
+				attrs := M{"name": c.Arg("name"), "filters": f}
+				setStr(c, attrs, "description", "description")
+				o, err := create(c, resEPGroup, attrs)
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+		cli.Cmd{Name: "endpoint group delete", Help: "Delete endpoint groups", Args: []cli.Arg{cli.PosMany("endpointgroup", "Endpoint group (name or ID)")}, Run: del(resEPGroup, "endpointgroup")},
+		cli.Cmd{
+			Name: "endpoint group list", Help: "List endpoint groups", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("endpointgroup", "List the projects of this endpoint group (name or ID)"),
+				cli.Str("project", "List the endpoint groups of this project (name or ID)"),
+				cli.Str("domain", "Domain the project belongs to (name or ID)"),
+			},
+			Excl: [][]string{{"endpointgroup", "project"}},
+			Run:  endpointGroupList,
+		},
+		cli.Cmd{
+			Name: "endpoint group set", Help: "Set endpoint group properties",
+			Args: []cli.Arg{cli.Pos("endpointgroup", "Endpoint group (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Str("filters", "New JSON filters, or a file containing them"),
+				cli.Str("description", "New description"),
+			},
+			Run: func(c *cli.Ctx) error {
+				id, err := c.FindID(resEPGroup, c.Arg("endpointgroup"))
+				if err != nil {
+					return err
+				}
+				attrs := M{}
+				setStr(c, attrs, "name", "name")
+				setStr(c, attrs, "description", "description")
+				if c.Has("filters") {
+					if attrs["filters"], err = readJSON(c.Str("filters")); err != nil {
+						return err
+					}
+				}
+				_, err = patch(c, resEPGroup, id, attrs)
+				return err
+			},
+		},
+		cli.Cmd{Name: "endpoint group show", Help: "Show endpoint group details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("endpointgroup", "Endpoint group (name or ID)")}, Run: show(resEPGroup, "endpointgroup")},
+
+		cli.Cmd{
+			Name: "region create", Help: "Create a region", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("region", "New region ID")}, Flags: regionFlags,
+			Run: func(c *cli.Ctx) error {
+				attrs := regionAttrs(c)
+				attrs["id"] = c.Arg("region")
+				o, err := create(c, resRegion, attrs)
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+		cli.Cmd{Name: "region delete", Help: "Delete regions", Args: []cli.Arg{cli.PosMany("region", "Region ID")}, Run: delIDs(resRegion, "region")},
+		cli.Cmd{
+			Name: "region list", Help: "List regions", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Str("parent-region", "Filter by parent region ID")},
+			Run: func(c *cli.Ctx) error {
+				q := url.Values{}
+				setQuery(c, q, "parent-region", "parent_region_id")
+				items, err := c.GetAll(svc, "/regions", "regions", q)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cli.Cols("Region", "id", "Parent Region", "parent_region_id", "Description", "description"))
+			},
+		},
+		cli.Cmd{
+			Name: "region set", Help: "Set region properties",
+			Args: []cli.Arg{cli.Pos("region", "Region ID")}, Flags: regionFlags,
+			Run: func(c *cli.Ctx) error {
+				_, err := patch(c, resRegion, c.Arg("region"), regionAttrs(c))
+				return err
+			},
+		},
+		cli.Cmd{Name: "region show", Help: "Show region details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("region", "Region ID")}, Run: get(resRegion, "region")},
+
+		cli.Cmd{
+			Name: "service create", Help: "Create a service", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("type", "Service type (compute, image, identity, volume...)")}, Flags: serviceFlags,
+			Excl: [][]string{{"enable", "disable"}},
+			Run: func(c *cli.Ctx) error {
+				attrs := serviceAttrs(c)
+				attrs["type"] = c.Arg("type")
+				o, err := create(c, resService, attrs)
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+		cli.Cmd{
+			Name: "service delete", Help: "Delete services",
+			Args: []cli.Arg{cli.PosMany("service", "Service (type, name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				return c.Each(c.Args("service"), "service", func(ref string) error {
+					id, err := serviceID(c, ref)
+					if err != nil {
+						return err
+					}
+					return c.Delete(svc, "/services/"+url.PathEscape(id))
+				})
+			},
+		},
+		cli.Cmd{
+			Name: "service list", Help: "List services", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Bool("long", "List more fields")},
+			Run: func(c *cli.Ctx) error {
+				cols := cli.Cols("ID", "id", "Name", "name", "Type", "type")
+				if c.Bool("long") {
+					cols = append(cols, cli.Cols("Description", "description", "Enabled", "enabled")...)
+				}
+				items, err := c.GetAll(svc, "/services", "services", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cols)
+			},
+		},
+		cli.Cmd{
+			Name: "service set", Help: "Set service properties",
+			Args:  []cli.Arg{cli.Pos("service", "Service (type, name or ID)")},
+			Flags: append(serviceFlags, cli.Str("type", "New service type")),
+			Excl:  [][]string{{"enable", "disable"}},
+			Run: func(c *cli.Ctx) error {
+				id, err := serviceID(c, c.Arg("service"))
+				if err != nil {
+					return err
+				}
+				attrs := serviceAttrs(c)
+				setStr(c, attrs, "type", "type")
+				_, err = patch(c, resService, id, attrs)
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "service show", Help: "Show service details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("service", "Service (type, name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				o, err := findService(c, c.Arg("service"))
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+
+		cli.Cmd{
+			Name: "policy create", Help: "Create a policy", Out: cli.OutShow,
+			Args:  []cli.Arg{cli.Pos("rules", "Policy rules file (\"-\" for stdin)")},
+			Flags: []cli.Flag{cli.Str("type", "MIME type of the rules").Def("application/json")},
+			Run: func(c *cli.Ctx) error {
+				blob, err := cli.ReadFile(c.Arg("rules"))
+				if err != nil {
+					return err
+				}
+				o, err := create(c, resPolicy, M{"blob": string(blob), "type": c.Str("type")})
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+		cli.Cmd{Name: "policy delete", Help: "Delete policies", Args: []cli.Arg{cli.PosMany("policy", "Policy ID")}, Run: delIDs(resPolicy, "policy")},
+		cli.Cmd{
+			Name: "policy list", Help: "List policies", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Bool("long", "List more fields")},
+			Run: func(c *cli.Ctx) error {
+				cols := cli.Cols("ID", "id", "Type", "type")
+				if c.Bool("long") {
+					cols = append(cols, cli.Cols("Rules", "blob")...)
+				}
+				items, err := c.GetAll(svc, "/policies", "policies", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cols)
+			},
+		},
+		cli.Cmd{
+			Name: "policy set", Help: "Set policy properties",
+			Args:  []cli.Arg{cli.Pos("policy", "Policy ID")},
+			Flags: []cli.Flag{cli.Str("type", "New MIME type of the rules"), cli.Str("rules", "New policy rules file (\"-\" for stdin)")},
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "type", "type")
+				if c.Has("rules") {
+					blob, err := cli.ReadFile(c.Str("rules"))
+					if err != nil {
+						return err
+					}
+					attrs["blob"] = string(blob)
+				}
+				_, err := patch(c, resPolicy, c.Arg("policy"), attrs)
+				return err
+			},
+		},
+		cli.Cmd{Name: "policy show", Help: "Show policy details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("policy", "Policy ID")}, Run: get(resPolicy, "policy")},
+
+		cli.Cmd{
+			Name: "limit create", Help: "Create a project limit", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("resource-name", "Name of the resource to limit")},
+			Flags: []cli.Flag{
+				cli.Str("project", "Project (name or ID)").Req(),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.Str("service", "Service owning the resource (type, name or ID)").Req(),
+				cli.Int("resource-limit", "Limit value").Req(),
+				cli.Str("region", "Region ID"),
+				cli.Str("description", "Limit description"),
+			},
+			Run: limitCreate,
+		},
+		cli.Cmd{Name: "limit delete", Help: "Delete limits", Args: []cli.Arg{cli.PosMany("limit-id", "Limit ID")}, Run: delIDs(resLimit, "limit-id")},
+		cli.Cmd{
+			Name: "limit list", Help: "List project limits", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("service", "Filter by service (type, name or ID)"),
+				cli.Str("resource-name", "Filter by resource name"),
+				cli.Str("region", "Filter by region ID"),
+				cli.Str("project", "Filter by project (name or ID)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+			},
+			Run: limitList,
+		},
+		cli.Cmd{
+			Name: "limit set", Help: "Update a limit", Out: cli.OutShow,
+			Args:  limitID,
+			Flags: []cli.Flag{cli.Str("description", "New description"), cli.Int("resource-limit", "New limit value")},
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "description", "description")
+				if c.Has("resource-limit") {
+					attrs["resource_limit"] = c.Int("resource-limit")
+				}
+				o, err := patch(c, resLimit, c.Arg("limit-id"), attrs)
+				if err != nil {
+					return err
+				}
+				return printObj(c, o)
+			},
+		},
+		cli.Cmd{Name: "limit show", Help: "Show limit details", Out: cli.OutShow, Args: limitID, Run: get(resLimit, "limit-id")},
+	)
 }
 
-func accessRuleList(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	if c.Args.Truthy("user") {
-		u, err := findUserOSC(c, c.Args.Str("user"), c.Args.Str("user_domain"))
+func putOrDelete(c *cli.Ctx, path string, put bool) error {
+	if put {
+		_, err := c.Put(svc, path, nil)
+		return err
+	}
+	return c.Delete(svc, path)
+}
+
+func delIDs(r cli.Res, arg string) func(*cli.Ctx) error {
+	return delIn(r, arg, "", func(_ *cli.Ctx, ref, _ string) (string, error) { return ref, nil })
+}
+
+func endpointsText(v any) string {
+	var b strings.Builder
+	for _, ep := range cli.Maps(v) {
+		region := cli.S(ep["region_id"])
+		if region == "" {
+			region = cli.S(ep["region"])
+		}
+		if region == "" {
+			region = "<none>"
+		}
+		b.WriteString(region + "\n  " + cli.S(ep["interface"]) + ": " + cli.S(ep["url"]) + "\n")
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func endpointAttrs(c *cli.Ctx) (M, error) {
+	attrs := M{}
+	setStr(c, attrs, "region", "region_id")
+	setStr(c, attrs, "interface", "interface")
+	setStr(c, attrs, "url", "url")
+	setBool(c, attrs, "enable", "disable", "enabled")
+	if c.Has("service") {
+		id, err := serviceID(c, c.Str("service"))
 		if err != nil {
 			return nil, err
 		}
-		uid = app.Str(u["id"])
+		attrs["service_id"] = id
 	}
-	data, err := c.List(svc, "/users/"+uid+"/access_rules", "access_rules", nil)
+	return attrs, nil
+}
+
+func endpointShow(c *cli.Ctx, e, s M) error {
+	delete(e, "links")
+	e["service_name"], e["service_type"] = s["name"], s["type"]
+	return c.PrintObj(e)
+}
+
+func endpointCreate(c *cli.Ctx) error {
+	iface := c.Arg("interface")
+	if iface != "admin" && iface != "public" && iface != "internal" {
+		return cli.Errorf("interface must be admin, public or internal")
+	}
+	s, err := findService(c, c.Arg("service"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return app.MakeListNone(data, []app.Col{{Header: "ID"}, {Header: "Service"}, {Header: "Method"}, {Header: "Path"}}), nil
-}
-
-func accessRuleShow(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	ar, err := c.GetKey(svc, "/users/"+uid+"/access_rules/"+c.Args.Str("access_rule"), "access_rule", nil)
+	attrs, err := endpointAttrs(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return app.ShowPairs("ID", ar["id"], "Method", ar["method"], "Path", ar["path"], "Service", ar["service"]), nil
-}
-
-// ---------------- application credentials ----------------
-
-func rolesColumn(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		var names []any
-		for _, r := range app.ToMaps(v) {
-			names = append(names, r["name"])
-		}
-		return output.FormatList(names, ", ")
-	}}
-}
-
-var appCredCols = []app.Col{
-	{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "Description", Key: "description"},
-	{Header: "Project ID", Key: "project_id"}, {Header: "Roles", Key: "roles", Fmt: rolesColumn},
-	{Header: "Unrestricted", Key: "unrestricted"}, {Header: "Access Rules", Key: "access_rules"}, {Header: "Expires At", Key: "expires_at"},
-}
-
-func formatAppCred(o M, secret bool) any {
-	cs := appCredCols
-	if secret {
-		cs = append(append([]app.Col{}, cs...), app.Col{Header: "Secret", Key: "secret"})
-	}
-	l := app.MakeListNone([]M{o}, cs)
-	return app.ShowPairs(flatten(l.Columns, l.Rows[0])...)
-}
-
-func flatten(cols []string, vals []any) []any {
-	var kv []any
-	for i := range cols {
-		kv = append(kv, cols[i], vals[i])
-	}
-	return kv
-}
-
-var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$`)
-
-func isUUIDLike(v string) bool {
-	s := strings.Trim(strings.ReplaceAll(strings.ReplaceAll(v, "urn:", ""), "uuid:", ""), "{}")
-	return uuidRe.MatchString(s)
-}
-
-func appCredCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	uid := c.S().UserID()
-	roles := []any{}
-	for _, r := range a.List("role") {
-		if isUUIDLike(r) {
-			roles = append(roles, M{"id": r})
-		} else {
-			roles = append(roles, M{"name": r})
-		}
-	}
-	var expires any
-	if a.Truthy("expiration") {
-		t, err := time.Parse("2006-01-02T15:04:05", a.Str("expiration"))
-		if err != nil {
-			return nil, app.Errorf("time data '%s' does not match format '%%Y-%%m-%%dT%%H:%%M:%%S'", a.Str("expiration"))
-		}
-		expires = t.Format("2006-01-02T15:04:05.000000")
-	}
-	unrestricted := a.Bool("unrestricted")
-	if a.Bool("restricted") {
-		unrestricted = false
-	}
-	var rules any = []any{}
-	if a.Truthy("access_rules") {
-		var v any
-		if err := json.Unmarshal([]byte(a.Str("access_rules")), &v); err != nil {
-			data, err := os.ReadFile(a.Str("access_rules"))
-			if err != nil {
-				return nil, app.Errorf("Access rules is not valid JSON string or file does not exist.")
-			}
-			if err := json.Unmarshal(data, &v); err != nil {
-				return nil, app.Errorf("%s", err)
-			}
-		}
-		rules = v
-	}
-	body := M{"name": a.Str("name"), "roles": roles, "expires_at": expires, "description": a.Raw("description"), "secret": a.Raw("secret"), "unrestricted": unrestricted, "access_rules": rules}
-	o, err := c.PostKey(svc, "/users/"+uid+"/application_credentials", "application_credential", M{"application_credential": body})
+	attrs["service_id"], attrs["interface"], attrs["url"] = s["id"], iface, c.Arg("url")
+	o, err := create(c, resEndpoint, attrs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return formatAppCred(o, true), nil
+	return endpointShow(c, o, s)
 }
 
-func findAppCred(c *app.Ctx, uid, name string) (M, error) {
-	f := finder("/users/"+uid+"/application_credentials", "application_credential", "application_credentials", "ApplicationCredential")
-	f.GetQuery = url.Values{"user_id": {uid}}
-	f.NoNameFilter = true
-	return c.Find(f, name)
-}
-
-func appCredDelete(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	return nil, multi(c, c.Args.List("application_credential"), "application credential", func(n string) error {
-		o, err := findAppCred(c, uid, n)
+func endpointList(c *cli.Ctx) error {
+	if e := c.Str("endpoint"); e != "" {
+		items, err := c.GetAll(svc, "/OS-EP-FILTER/endpoints/"+url.PathEscape(e)+"/projects", "projects", nil)
 		if err != nil {
 			return err
 		}
-		return c.Delete(svc, "/users/"+uid+"/application_credentials/"+app.Str(o["id"]))
-	})
-}
-
-func appCredList(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	if c.Args.Truthy("user") {
-		var err error
-		if uid, err = userIDSDK(c, c.Args.Str("user"), c.Args.Str("user_domain"), true); err != nil {
-			return nil, err
-		}
+		return c.PrintList(items, cli.Cols("ID", "id", "Name", "name"))
 	}
-	data, err := c.List(svc, "/users/"+uid+"/application_credentials", "application_credentials", nil)
+	services, err := c.GetAll(svc, "/services", "services", nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return app.MakeListNone(data, append([]app.Col{}, appCredCols...)), nil
-}
-
-func appCredShow(c *app.Ctx) (any, error) {
-	uid := c.S().UserID()
-	o, err := findAppCred(c, uid, c.Args.Str("application_credential"))
-	if err != nil {
-		return nil, err
-	}
-	return formatAppCred(o, false), nil
-}
-
-// ---------------- catalog ----------------
-
-func endpointsColumn(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		ret := ""
-		for _, ep := range app.ToMaps(v) {
-			region := app.Str(ep["region_id"])
-			if region == "" {
-				region = app.Str(ep["region"])
-			}
-			if region == "" {
-				region = "<none>"
-			}
-			ret += region + "\n"
-			ret += "  " + app.Str(ep["interface"]) + ": " + app.Str(ep["url"]) + "\n"
-		}
-		return ret
-	}}
-}
-
-func catalogList(c *app.Ctx) (any, error) {
-	return app.MakeList(app.ToMaps(c.S().Catalog), []app.Col{{Header: "Name", Key: "name"}, {Header: "Type", Key: "type"}, {Header: "Endpoints", Key: "endpoints", Fmt: endpointsColumn}}), nil
-}
-
-func catalogShow(c *app.Ctx) (any, error) {
-	want := c.Args.Str("service")
-	for _, s := range app.ToMaps(c.S().Catalog) {
-		if app.Str(s["name"]) == want || app.Str(s["type"]) == want {
-			d := map[string]any{}
-			for k, v := range s {
-				if k != "links" {
-					d[k] = v
-				}
-			}
-			d["endpoints"] = endpointsColumn(s["endpoints"])
-			return app.ShowMap(d), nil
-		}
-	}
-	c.Error("service %s not found\n", want)
-	return &output.ShowOne{}, nil
-}
-
-// ---------------- credentials ----------------
-
-func formatCredential(o M) any {
-	n := []string{"blob", "id", "project_id", "type", "user_id"}
-	return cols(o, n, n)
-}
-
-func credentialCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	u, err := sdkFind(c, fUser, a.Str("user"), "")
-	if err != nil {
-		return nil, err
-	}
-	var project any
-	if a.Truthy("project") {
-		p, err := sdkFind(c, fProject, a.Str("project"), "")
-		if err != nil {
-			return nil, err
-		}
-		project = p["id"]
-	}
-	o, err := c.PostKey(svc, "/credentials", "credential", M{"credential": M{"user_id": u["id"], "type": a.Str("type"), "blob": a.Str("data"), "project_id": project}})
-	if err != nil {
-		return nil, err
-	}
-	return formatCredential(o), nil
-}
-
-func credentialDelete(c *app.Ctx) (any, error) {
-	items := c.Args.List("credential")
-	failed := 0
-	for _, i := range items {
-		if err := c.Delete(svc, "/credentials/"+i); err != nil {
-			failed++
-			c.Error("Failed to delete credentials with ID '%s': %s", i, err)
-		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d credential failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func credentialList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	if a.Truthy("user") {
-		did := ""
-		if a.Truthy("user_domain") {
-			d, err := sdkFind(c, fDomain, a.Str("user_domain"), "")
-			if err != nil {
-				return nil, err
-			}
-			did = app.Str(d["id"])
-		}
-		u, err := sdkFind(c, fUser, a.Str("user"), did)
-		if err != nil {
-			return nil, err
-		}
-		q.Set("user_id", app.Str(u["id"]))
-	}
-	if a.Truthy("type") {
-		q.Set("type", a.Str("type"))
-	}
-	data, err := c.List(svc, "/credentials", "credentials", q)
-	if err != nil {
-		return nil, err
-	}
-	return app.MakeListNone(data, []app.Col{{Header: "ID", Key: "id"}, {Header: "Type", Key: "type"}, {Header: "User ID", Key: "user_id"}, {Header: "Data", Key: "blob"}, {Header: "Project ID", Key: "project_id"}}), nil
-}
-
-func credentialSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	u, err := sdkFind(c, fUser, a.Str("user"), "")
-	if err != nil {
-		return nil, err
-	}
-	var project any
-	if a.Truthy("project") {
-		p, err := sdkFind(c, fProject, a.Str("project"), "")
-		if err != nil {
-			return nil, err
-		}
-		project = p["id"]
-	}
-	body := M{"user": u["id"], "type": a.Raw("type"), "blob": a.Raw("data"), "project": project}
-	// openstacksdk ignores unknown attributes "user"/"project": only type/blob are sent
-	b := M{"type": body["type"], "blob": body["blob"]}
-	_, err = c.Patch(svc, "/credentials/"+a.Str("credential"), M{"credential": b})
-	return nil, err
-}
-
-func credentialShow(c *app.Ctx) (any, error) {
-	o, err := c.GetKey(svc, "/credentials/"+c.Args.Str("credential"), "credential", nil)
-	if err != nil {
-		return nil, err
-	}
-	return formatCredential(o), nil
-}
-
-// ---------------- endpoints ----------------
-
-// findServiceSDK mimics common.find_service_sdk
-func findServiceSDK(c *app.Ctx, nameTypeOrID string) (M, error) {
-	s, err := c.Find(fService, nameTypeOrID)
-	if err == nil {
-		return s, nil
-	}
-	if strings.HasPrefix(err.Error(), "More than one") {
-		return nil, err
-	}
-	if _, ok := err.(*app.CommandError); !ok {
-		return nil, err
-	}
-	data, err := c.List(svc, "/services", "services", url.Values{"type": {nameTypeOrID}})
-	if err != nil {
-		return nil, err
-	}
-	switch len(data) {
-	case 0:
-		return nil, app.Errorf("No service with a type, name or ID of '%s' exists.", nameTypeOrID)
-	case 1:
-		return data[0], nil
-	}
-	return nil, app.Errorf("Multiple service matches found for '%s', use an ID to be more specific.", nameTypeOrID)
-}
-
-func formatEndpoint(e, s M) any {
-	return app.ShowPairs("enabled", e["enabled"], "id", e["id"], "interface", e["interface"], "region", e["region_id"], "region_id", e["region_id"],
-		"service_id", e["service_id"], "url", e["url"], "service_name", s["name"], "service_type", s["type"])
-}
-
-func endpointProject(c *app.Ctx, add bool) (any, error) {
-	a := c.Args
-	e, err := oscFind(c, fEndpoint, a.Str("endpoint"), "")
-	if err != nil {
-		return nil, err
-	}
-	p, err := findProjectOSC(c, a.Str("project"), a.Str("project_domain"))
-	if err != nil {
-		return nil, err
-	}
-	path := "/OS-EP-FILTER/projects/" + app.Str(p["id"]) + "/endpoints/" + app.Str(e["id"])
-	if add {
-		_, err = c.Request(svc, "PUT", path, nil, nil, nil)
-	} else {
-		err = c.Delete(svc, path)
-	}
-	return nil, err
-}
-
-func endpointCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	s, err := findServiceSDK(c, a.Str("service"))
-	if err != nil {
-		return nil, err
-	}
-	body := M{"service_id": s["id"], "url": a.Str("url"), "interface": a.Str("interface"), "enabled": a.Bool("enabled")}
-	if a.Truthy("region") {
-		r, err := c.GetKey(svc, "/regions/"+a.Str("region"), "region", nil)
-		if err != nil {
-			return nil, err
-		}
-		body["region_id"] = r["id"]
-	}
-	e, err := c.PostKey(svc, "/endpoints", "endpoint", M{"endpoint": body})
-	if err != nil {
-		return nil, err
-	}
-	return formatEndpoint(e, s), nil
-}
-
-func endpointDelete(c *app.Ctx) (any, error) {
-	items := c.Args.List("endpoint")
-	failed := 0
-	for _, i := range items {
-		e, err := c.Find(fEndpoint, i)
-		if err == nil {
-			err = c.Delete(svc, "/endpoints/"+app.Str(e["id"]))
-		}
-		if err != nil {
-			failed++
-			c.Error("Failed to delete endpoint with ID '%s': %s", i, err)
-		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d endpoints failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func endpointList(c *app.Ctx) (any, error) {
-	a := c.Args
-	var endpoint M
-	if a.Truthy("endpoint") {
-		var err error
-		if endpoint, err = c.Find(fEndpoint, a.Str("endpoint")); err != nil {
-			return nil, err
-		}
-	}
-	var project M
-	if a.Truthy("project") {
-		var err error
-		if project, err = sdkFind(c, fProject, a.Str("project"), a.Str("project_domain")); err != nil {
-			return nil, err
-		}
-	}
-	if endpoint != nil {
-		data, err := c.List(svc, "/OS-EP-FILTER/endpoints/"+app.Str(endpoint["id"])+"/projects", "projects", nil)
-		if err != nil {
-			return nil, err
-		}
-		return app.MakeListNone(data, []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}}), nil
+	byID := map[string]M{}
+	for _, s := range services {
+		byID[cli.S(s["id"])] = s
 	}
 	q := url.Values{}
-	if a.Truthy("service") {
-		s, err := findServiceSDK(c, a.Str("service"))
+	if ref := c.Str("service"); ref != "" {
+		id, err := matchService(services, ref)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		q.Set("service_id", app.Str(s["id"]))
+		q.Set("service_id", id)
 	}
-	if a.Truthy("interface") {
-		q.Set("interface", a.Str("interface"))
-	}
-	if a.Truthy("region") {
-		r, err := c.GetKey(svc, "/regions/"+a.Str("region"), "region", nil)
+	setQuery(c, q, "interface", "interface")
+	setQuery(c, q, "region", "region_id")
+	path := "/endpoints"
+	if c.Has("project") {
+		pid, err := c.ProjectFlag("project")
 		if err != nil {
-			return nil, err
+			return err
 		}
-		q.Set("region_id", app.Str(r["id"]))
+		path = "/OS-EP-FILTER/projects/" + url.PathEscape(pid) + "/endpoints"
 	}
-	var data []M
-	var err error
-	if project != nil {
-		data, err = c.List(svc, "/OS-EP-FILTER/projects/"+app.Str(project["id"])+"/endpoints", "endpoints", nil)
-	} else {
-		data, err = c.List(svc, "/endpoints", "endpoints", q)
-	}
+	items, err := c.GetAll(svc, path, "endpoints", q)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, ep := range data {
-		s, err := c.Find(fService, app.Str(ep["service_id"]))
+	svcCol := func(key string) func(any, M) any {
+		return func(v any, _ M) any { return byID[cli.S(v)][key] }
+	}
+	cols := cli.Cols("ID", "id", "Region", "region_id", "Service Name", "service_id", "Service Type", "service_id", "Enabled", "enabled", "Interface", "interface", "URL", "url")
+	cols[2].Fmt, cols[3].Fmt = svcCol("name"), svcCol("type")
+	return c.PrintList(items, cols)
+}
+
+func matchService(services []M, ref string) (string, error) {
+	for _, key := range []string{"id", "name", "type"} {
+		var found []string
+		for _, s := range services {
+			if cli.S(s[key]) == ref {
+				found = append(found, cli.S(s["id"]))
+			}
+		}
+		switch len(found) {
+		case 0:
+			continue
+		case 1:
+			return found[0], nil
+		}
+		return "", cli.Errorf("several services match %q, use an ID", ref)
+	}
+	return "", &cli.NotFoundError{What: "service", Ref: ref}
+}
+
+func endpointGroupList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name", "Description", "description")
+	switch {
+	case c.Has("endpointgroup"):
+		id, err := c.FindID(resEPGroup, c.Str("endpointgroup"))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		ep["service_name"] = s["name"]
-		ep["service_type"] = s["type"]
-	}
-	return app.MakeListNone(data, []app.Col{{Header: "ID", Key: "id"}, {Header: "Region", Key: "region_id"}, {Header: "Service Name", Key: "service_name"},
-		{Header: "Service Type", Key: "service_type"}, {Header: "Enabled", Key: "enabled"}, {Header: "Interface", Key: "interface"}, {Header: "URL", Key: "url"}}), nil
-}
-
-func endpointSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	e, err := c.Find(fEndpoint, a.Str("endpoint"))
-	if err != nil {
-		return nil, err
-	}
-	body := M{}
-	if a.Truthy("service") {
-		s, err := findServiceSDK(c, a.Str("service"))
+		items, err := c.GetAll(svc, resEPGroup.Path+"/"+url.PathEscape(id)+"/projects", "projects", nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		body["service_id"] = s["id"]
-	}
-	if a.Bool("enabled") {
-		body["enabled"] = true
-	}
-	if a.Bool("disabled") {
-		body["enabled"] = false
-	}
-	for _, k := range []string{"url", "interface"} {
-		if a.Truthy(k) {
-			body[k] = a.Str(k)
-		}
-	}
-	if a.Truthy("region") {
-		body["region_id"] = a.Str("region")
-	}
-	_, err = c.Patch(svc, "/endpoints/"+app.Str(e["id"]), M{"endpoint": body})
-	return nil, err
-}
-
-func endpointShow(c *app.Ctx) (any, error) {
-	e, err := c.Find(fEndpoint, c.Args.Str("endpoint"))
-	if err != nil {
-		return nil, err
-	}
-	s, err := findServiceSDK(c, app.Str(e["service_id"]))
-	if err != nil {
-		return nil, err
-	}
-	return formatEndpoint(e, s), nil
-}
-
-// ---------------- regions ----------------
-
-func formatRegion(o M) any {
-	return app.ShowPairs("region", o["id"], "description", o["description"], "parent_region", o["parent_region_id"])
-}
-
-func regionCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := c.PostKey(svc, "/regions", "region", M{"region": M{"id": a.Str("region"), "parent_region_id": a.Raw("parent_region"), "description": a.Raw("description")}})
-	if err != nil {
-		return nil, err
-	}
-	return formatRegion(o), nil
-}
-
-func regionDelete(c *app.Ctx) (any, error) {
-	items := c.Args.List("region")
-	failed := 0
-	for _, i := range items {
-		if err := c.Delete(svc, "/regions/"+i); err != nil {
-			failed++
-			c.Error("Failed to delete region with ID '%s': %s", i, err)
-		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d regions failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func regionList(c *app.Ctx) (any, error) {
-	data, err := c.List(svc, "/regions", "regions", cloud.Q("parent_region_id", c.Args.Str("parent_region")))
-	if err != nil {
-		return nil, err
-	}
-	return app.MakeListNone(data, []app.Col{{Header: "Region", Key: "id"}, {Header: "Parent Region", Key: "parent_region_id"}, {Header: "Description", Key: "description"}}), nil
-}
-
-func regionSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	body := M{}
-	if a.Truthy("description") {
-		body["description"] = a.Str("description")
-	}
-	if a.Truthy("parent_region") {
-		body["parent_region_id"] = a.Str("parent_region")
-	}
-	_, err := c.Patch(svc, "/regions/"+a.Str("region"), M{"region": body})
-	return nil, err
-}
-
-func regionShow(c *app.Ctx) (any, error) {
-	o, err := c.GetKey(svc, "/regions/"+c.Args.Str("region"), "region", nil)
-	if err != nil {
-		return nil, err
-	}
-	return formatRegion(o), nil
-}
-
-// ---------------- services ----------------
-
-func formatService(o M) any {
-	return app.ShowPairs("id", o["id"], "name", o["name"], "type", o["type"], "enabled", o["enabled"], "description", o["description"])
-}
-
-func serviceCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := c.PostKey(svc, "/services", "service", M{"service": M{"name": a.Raw("name"), "type": a.Str("type"), "description": a.Raw("description"), "enabled": a.Bool("is_enabled")}})
-	if err != nil {
-		return nil, err
-	}
-	return formatService(o), nil
-}
-
-func serviceDelete(c *app.Ctx) (any, error) {
-	items := c.Args.List("service")
-	failed := 0
-	for _, i := range items {
-		s, err := findServiceSDK(c, i)
-		if err == nil {
-			err = c.Delete(svc, "/services/"+app.Str(s["id"]))
-		}
+		return c.PrintList(items, cols)
+	case c.Has("project"):
+		pid, err := c.ProjectID(c.Str("project"), c.Str("domain"))
 		if err != nil {
-			failed++
-			c.Error("Failed to delete consumer with type, name or ID '%s': %s", i, err)
+			return err
 		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d services failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func serviceList(c *app.Ctx) (any, error) {
-	data, err := c.List(svc, "/services", "services", nil)
-	if err != nil {
-		return nil, err
-	}
-	for i := range data {
-		data[i] = app.SDK("identity.Service", data[i])
-	}
-	cs := []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "Type", Key: "type"}}
-	if c.Args.Bool("long") {
-		cs = append(cs, app.Col{Header: "Description", Key: "description"}, app.Col{Header: "Enabled", Key: "is_enabled"})
-	}
-	return app.MakeListNone(data, cs), nil
-}
-
-func serviceSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	s, err := findServiceSDK(c, a.Str("service"))
-	if err != nil {
-		return nil, err
-	}
-	body := M{}
-	for _, k := range []string{"type", "name", "description"} {
-		if a.Truthy(k) {
-			body[k] = a.Str(k)
+		items, err := c.GetAll(svc, "/OS-EP-FILTER/projects/"+url.PathEscape(pid)+"/endpoint_groups", "endpoint_groups", nil)
+		if err != nil {
+			return err
 		}
+		return c.PrintList(items, cols)
 	}
-	if a.IsSet("is_enabled") {
-		body["enabled"] = a.Bool("is_enabled")
+	items, err := c.GetAll(svc, resEPGroup.Path, "endpoint_groups", nil)
+	if err != nil {
+		return err
 	}
-	_, err = c.Patch(svc, "/services/"+app.Str(s["id"]), M{"service": body})
-	return nil, err
+	return c.PrintList(items, cols)
 }
 
-func serviceShow(c *app.Ctx) (any, error) {
-	s, err := findServiceSDK(c, c.Args.Str("service"))
+func regionAttrs(c *cli.Ctx) M {
+	attrs := M{}
+	setStr(c, attrs, "parent-region", "parent_region_id")
+	setStr(c, attrs, "description", "description")
+	return attrs
+}
+
+func serviceAttrs(c *cli.Ctx) M {
+	attrs := M{}
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "description", "description")
+	setBool(c, attrs, "enable", "disable", "enabled")
+	return attrs
+}
+
+func limitCreate(c *cli.Ctx) error {
+	pid, err := c.ProjectFlag("project")
+	if err != nil {
+		return err
+	}
+	sid, err := serviceID(c, c.Str("service"))
+	if err != nil {
+		return err
+	}
+	l := M{"project_id": pid, "service_id": sid, "resource_name": c.Arg("resource-name"), "resource_limit": c.Int("resource-limit")}
+	setStr(c, l, "region", "region_id")
+	setStr(c, l, "description", "description")
+	m, err := c.Post(svc, "/limits", M{"limits": []M{l}})
+	if err != nil {
+		return err
+	}
+	ls := cli.Maps(m["limits"])
+	if len(ls) == 0 {
+		return cli.Errorf("no limit returned")
+	}
+	return printObj(c, ls[0])
+}
+
+func limitList(c *cli.Ctx) error {
+	q := url.Values{}
+	if c.Has("service") {
+		id, err := serviceID(c, c.Str("service"))
+		if err != nil {
+			return err
+		}
+		q.Set("service_id", id)
+	}
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
+		if err != nil {
+			return err
+		}
+		q.Set("project_id", id)
+	}
+	setQuery(c, q, "resource-name", "resource_name")
+	setQuery(c, q, "region", "region_id")
+	items, err := c.GetAll(svc, "/limits", "limits", q)
+	if err != nil {
+		return err
+	}
+	return c.PrintList(items, cli.Cols("ID", "id", "Project ID", "project_id", "Service ID", "service_id", "Resource Name", "resource_name",
+		"Resource Limit", "resource_limit", "Description", "description", "Region ID", "region_id"))
+}
+
+func catalog(c *cli.Ctx) ([]M, error) {
+	s, err := c.Session()
 	if err != nil {
 		return nil, err
 	}
-	return formatService(s), nil
+	return cli.Maps(s.Catalog()), nil
 }

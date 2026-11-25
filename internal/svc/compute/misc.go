@@ -4,436 +4,367 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
+	"strconv"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
+var conTypes = [][3]string{
+	{"novnc", "vnc", "novnc"}, {"xvpvnc", "vnc", "xvpvnc"}, {"spice", "spice", "spice-html5"},
+	{"spice-direct", "spice", "spice-direct"}, {"rdp", "rdp", "rdp-html5"}, {"serial", "serial", "serial"}, {"mks", "mks", "webmks"},
+}
+
 func init() {
-	r := app.Register
-	r("compute agent create", agentCreate)
-	r("compute agent delete", agentDelete)
-	r("compute agent list", agentList)
-	r("compute agent set", agentSet)
-	r("compute service delete", serviceDelete)
-	r("compute service list", serviceList)
-	r("compute service set", serviceSet)
-	r("console log show", consoleLogShow)
-	r("console url show", consoleURLShow)
-	r("console connection show", consoleConnectionShow)
-	r("host list", hostList)
-	r("host set", hostSet)
-	r("host show", hostShow)
-	r("hypervisor list", hypervisorList)
-	r("hypervisor show", hypervisorShow)
-	r("hypervisor stats show", hypervisorStatsShow)
+	var conFlags []cli.Flag
+	var conExcl []string
+	for _, t := range conTypes {
+		conFlags = append(conFlags, cli.Bool(t[0], "Show the "+t[2]+" console URL"))
+		conExcl = append(conExcl, t[0])
+	}
+	conFlags[0].Help += " (default)"
+	cli.Register("compute",
+		cli.Cmd{
+			Name: "compute service delete", Help: "Delete compute services",
+			Args: []cli.Arg{cli.PosMany("service", "Compute service ID (UUID since microversion 2.53)")},
+			Run: func(c *cli.Ctx) error {
+				return c.Each(c.Args("service"), "compute service", func(id string) error {
+					return c.Delete(svc, "/os-services/"+url.PathEscape(id))
+				})
+			},
+		},
+		cli.Cmd{
+			Name: "compute service list", Help: "List compute services", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("host", "Only services on this host"),
+				cli.Str("service", "Only this service binary, e.g. nova-compute"),
+				cli.Bool("long", "List more fields"),
+			},
+			Run: csvcList,
+		},
+		cli.Cmd{
+			Name: "compute service set", Help: "Set compute service properties (microversion 2.53)",
+			Args: []cli.Arg{cli.Pos("host", "Host name"), cli.Pos("service", "Service binary, e.g. nova-compute")},
+			Flags: []cli.Flag{
+				cli.Bool("enable", "Enable the service"),
+				cli.Bool("disable", "Disable the service"),
+				cli.Str("disable-reason", "Reason for disabling the service (with --disable)"),
+				cli.Bool("up", "Unset the forced down state"),
+				cli.Bool("down", "Force the service down"),
+			},
+			Excl: [][]string{{"enable", "disable"}, {"up", "down"}},
+			Run:  csvcSet,
+		},
+
+		cli.Cmd{
+			Name: "console log show", Help: "Show the console output of a server",
+			Args:  []cli.Arg{cli.Pos("server", "Server (name or ID)")},
+			Flags: []cli.Flag{cli.Int("lines", "Only the last <lines> lines (default: all)")},
+			Run:   conLog,
+		},
+		cli.Cmd{
+			Name: "console url show", Help: "Show the remote console URL of a server", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("server", "Server (name or ID)")}, Flags: conFlags, Excl: [][]string{conExcl},
+			Run: conURL,
+		},
+		cli.Cmd{
+			Name: "console connection show", Help: "Show the connection info of a console token", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("token", "Console token")},
+			Run: func(c *cli.Ctx) error {
+				m, err := c.Get(svc, "/os-console-auth-tokens/"+url.PathEscape(c.Arg("token")), nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(cli.Sub(m, "console"))
+			},
+		},
+
+		cli.Cmd{
+			Name: "host list", Help: "List hosts (deprecated API, use 'compute service list')", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Str("zone", "Only hosts in this availability zone")},
+			Run:   hostList,
+		},
+		cli.Cmd{
+			Name: "host set", Help: "Set host properties (deprecated API, use 'compute service set')",
+			Args: []cli.Arg{cli.Pos("host", "Host name")},
+			Flags: []cli.Flag{
+				cli.Bool("enable", "Enable the host"),
+				cli.Bool("disable", "Disable the host"),
+				cli.Bool("enable-maintenance", "Enable maintenance mode"),
+				cli.Bool("disable-maintenance", "Disable maintenance mode"),
+			},
+			Excl: [][]string{{"enable", "disable"}, {"enable-maintenance", "disable-maintenance"}},
+			Run:  hostSet,
+		},
+		cli.Cmd{
+			Name: "host show", Help: "Show host resources (deprecated API, use 'hypervisor show')", Out: cli.OutList,
+			Args: []cli.Arg{cli.Pos("host", "Host name")},
+			Run:  hostShow,
+		},
+
+		cli.Cmd{
+			Name: "hypervisor list", Help: "List hypervisors", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("matching", "Only hypervisors whose hostname contains this string"),
+				cli.Int("limit", "Maximum number of hypervisors to return (microversion 2.33)"),
+				cli.Str("marker", "Last hypervisor ID of the previous page (microversion 2.33)"),
+				cli.Bool("long", "List more fields (before microversion 2.88)"),
+			},
+			Excl: [][]string{{"matching", "limit"}, {"matching", "marker"}},
+			Run:  hvList,
+		},
+		cli.Cmd{Name: "hypervisor show", Help: "Show hypervisor details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("hypervisor", "Hypervisor (hostname or ID)")}, Run: hvShow},
+		cli.Cmd{
+			Name: "hypervisor stats show", Help: "Show hypervisor statistics (deprecated API)", Out: cli.OutShow,
+			Run: func(c *cli.Ctx) error {
+				c.UseMV(svc, "2.1")
+				m, err := c.Get(svc, "/os-hypervisors/statistics", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(cli.Sub(m, "hypervisor_statistics"))
+			},
+		},
+	)
 }
 
-// raw requests pinned to microversion 2.1 (compute_client.get(..., microversion='2.1'))
-func req21(c *app.Ctx, method, path string, body any) (M, error) {
-	r, err := c.Request(svc, method, path, body, nil, cloud.MicroversionHeaders(svc, "2.1"))
+func csvcList(c *cli.Ctx) error {
+	items, err := c.GetAll(svc, "/os-services", "services", cloud.Q("host", c.Str("host"), "binary", c.Str("service")))
 	if err != nil {
-		return nil, err
-	}
-	return r.JSON()
-}
-
-// ---------------- agents ----------------
-
-func agentCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	data := M{"agent": M{"hypervisor": a.Str("hypervisor"), "os": a.Str("os"), "architecture": a.Str("architecture"), "version": a.Str("version"), "url": a.Str("url"), "md5hash": a.Str("md5hash")}}
-	r, err := req21(c, "POST", "/os-agents", data)
-	if err != nil {
-		return nil, err
-	}
-	ag, _ := r["agent"].(M)
-	return app.ShowMap(ag), nil
-}
-
-func agentDelete(c *app.Ctx) (any, error) {
-	return nil, deleteLoop(c, c.Args.List("id"), "Failed to delete agent with ID '%s': %s", "%d of %d agents failed to delete.", func(id string) error {
-		_, err := req21(c, "DELETE", "/os-agents/"+id, nil)
-		return err
-	})
-}
-
-func agentList(c *app.Ctx) (any, error) {
-	path := "/os-agents"
-	if c.Args.Truthy("hypervisor") {
-		path += "?hypervisor=" + c.Args.Str("hypervisor")
-	}
-	r, err := req21(c, "GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-	return app.MakeList(app.ToMaps(r["agents"]), []app.Col{{Header: "Agent ID"}, {Header: "Hypervisor"}, {Header: "OS"}, {Header: "Architecture"}, {Header: "Version"}, {Header: "Md5Hash"}, {Header: "URL"}}), nil
-}
-
-func agentSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	r, err := req21(c, "GET", "/os-agents", nil)
-	if err != nil {
-		return nil, err
-	}
-	var data M
-	for _, ag := range app.ToMaps(r["agents"]) {
-		if app.Str(ag["agent_id"]) == a.Str("id") {
-			data = M{"version": ag["version"], "url": ag["url"], "md5hash": ag["md5hash"]}
-			break
-		}
-	}
-	if data == nil {
-		return nil, app.Errorf("No agent with a ID of '%s' exists.", a.Str("id"))
-	}
-	for _, k := range []string{"version", "url", "md5hash"} {
-		if a.Truthy(k) {
-			data[k] = a.Str(k)
-		}
-	}
-	_, err = req21(c, "PUT", "/os-agents/"+a.Str("id"), M{"para": data})
-	return nil, err
-}
-
-// ---------------- services ----------------
-
-func serviceDelete(c *app.Ctx) (any, error) {
-	return nil, deleteLoop(c, c.Args.List("service"), "Failed to delete compute service with ID '%s': %s", "%d of %d compute services failed to delete.", func(s string) error {
-		return c.Delete(svc, "/os-services/"+s)
-	})
-}
-
-func listServices(c *app.Ctx, host, binary string) ([]M, error) {
-	data, err := c.List(svc, "/os-services", "services", cloud.Q("binary", binary, "host", host))
-	if err != nil {
-		return nil, err
-	}
-	return app.SDKList("compute.Service", data), nil
-}
-
-func serviceList(c *app.Ctx) (any, error) {
-	a := c.Args
-	data, err := listServices(c, a.Str("host"), a.Str("service"))
-	if err != nil {
-		return nil, err
-	}
-	cols := []app.Col{{Header: "ID", Key: "id"}, {Header: "Binary", Key: "binary"}, {Header: "Host", Key: "host"}, {Header: "Zone", Key: "availability_zone"},
-		{Header: "Status", Key: "status"}, {Header: "State", Key: "state"}, {Header: "Updated At", Key: "updated_at"}}
-	if a.Bool("long") {
-		cols = append(cols, app.Col{Header: "Disabled Reason", Key: "disabled_reason"})
-		if c.SupportsMV(svc, "2.11") {
-			cols = append(cols, app.Col{Header: "Forced Down", Key: "is_forced_down"})
-		}
-	}
-	return app.MakeListNone(data, cols), nil
-}
-
-func serviceSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	host, binary := a.Str("host"), a.Str("service")
-	if (a.Bool("enable") || !a.Bool("disable")) && a.Truthy("disable_reason") {
-		return nil, app.Errorf("Cannot specify option --disable-reason without --disable specified.")
-	}
-	newAPI := c.SupportsMV(svc, "2.53")
-	serviceID := ""
-	if newAPI {
-		ss, err := listServices(c, host, binary)
-		if err != nil {
-			return nil, err
-		}
-		if len(ss) == 0 {
-			return nil, app.Errorf("Compute service for host \"%s\" and binary \"%s\" not found.", host, binary)
-		}
-		if len(ss) > 1 {
-			return nil, app.Errorf("Multiple compute services found for host \"%s\" and binary \"%s\". Unable to proceed.", host, binary)
-		}
-		serviceID = app.Str(ss[0]["id"])
-	}
-	update := func(action string, body M) error {
-		if newAPI {
-			_, err := c.Put(svc, "/os-services/"+serviceID, body)
-			return err
-		}
-		body["host"], body["binary"] = host, binary
-		_, err := c.Put(svc, "/os-services/"+action, body)
 		return err
 	}
-	result := 0
-	if a.Bool("enable") || a.Bool("disable") {
-		var err error
-		enabled := !a.Bool("disable")
-		if enabled {
-			err = update("enable", M{"status": "enabled"})
-		} else if a.Truthy("disable_reason") {
-			err = update("disable-log-reason", M{"status": "disabled", "disabled_reason": a.Str("disable_reason")})
-		} else {
-			err = update("disable", M{"status": "disabled"})
-		}
-		if err != nil {
-			st := "disabled"
-			if enabled {
-				st = "enabled"
-			}
-			c.Error("Failed to set service status to %s", st)
-			result++
+	cols := cli.Cols("ID", "id", "Binary", "binary", "Host", "host", "Zone", "zone", "Status", "status", "State", "state", "Updated At", "updated_at")
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Disabled Reason", "disabled_reason")...)
+		if c.MVAtLeast(svc, "2.11") {
+			cols = append(cols, cli.Cols("Forced Down", "forced_down")...)
 		}
 	}
-	if a.Bool("up") || a.Bool("down") {
-		down := a.Bool("down")
-		if !c.SupportsMV(svc, "2.11") {
-			return nil, app.Errorf("--os-compute-api-version 2.11 or later is required")
-		}
-		if err := update("force-down", M{"forced_down": down}); err != nil {
-			st := "up"
-			if down {
-				st = "down"
-			}
-			c.Error("Failed to set service state to %s", st)
-			result++
-		}
-	}
-	if result > 0 {
-		return nil, app.Errorf("Compute service %s of host %s failed to set.", binary, host)
-	}
-	return nil, nil
+	return c.PrintList(items, cols)
 }
 
-// ---------------- console ----------------
-
-func consoleLogShow(c *app.Ctx) (any, error) {
-	s, err := findServer(c, c.Args.Str("server"))
-	if err != nil {
-		return nil, err
+func csvcSet(c *cli.Ctx) error {
+	if c.Has("disable-reason") && !c.Bool("disable") {
+		return cli.Errorf("--disable-reason requires --disable")
 	}
 	body := M{}
-	if c.Args.IsSet("lines") {
-		body["length"] = c.Args.Int("lines")
-	}
-	r, err := c.Action(svc, "/servers/"+app.Str(s["id"])+"/action", M{"os-getConsoleOutput": body})
-	if err != nil {
-		return nil, err
-	}
-	data := app.Str(r["output"])
-	if data != "" && !strings.HasSuffix(data, "\n") {
-		data += "\n"
-	}
-	if r["output"] == nil {
-		data = "None"
-	}
-	fmt.Fprint(c.Out, data)
-	return nil, nil
-}
-
-var consoleProtocols = map[string]string{"novnc": "vnc", "xvpvnc": "vnc", "spice-html5": "spice", "spice-direct": "spice", "rdp-html5": "rdp", "serial": "serial", "webmks": "mks"}
-
-func consoleURLShow(c *app.Ctx) (any, error) {
-	s, err := findServer(c, c.Args.Str("server"))
-	if err != nil {
-		return nil, err
-	}
-	t := c.Args.Str("url_type")
-	var d M
-	if c.SupportsMV(svc, "2.6") {
-		o, err := c.PostKey(svc, "/servers/"+app.Str(s["id"])+"/remote-consoles", "remote_console", M{"remote_console": M{"protocol": consoleProtocols[t], "type": t}})
-		if err != nil {
-			return nil, err
-		}
-		d = app.SDK("compute.ServerRemoteConsole", o)
-	} else {
-		action := map[string]string{"novnc": "os-getVNCConsole", "xvpvnc": "os-getVNCConsole", "spice-html5": "os-getSPICEConsole", "rdp-html5": "os-getRDPConsole", "serial": "os-getSerialConsole"}[t]
-		r, err := c.Action(svc, "/servers/"+app.Str(s["id"])+"/action", M{action: M{"type": t}})
-		if err != nil {
-			return nil, err
-		}
-		d, _ = r["console"].(M)
-	}
-	return app.SDKShow(d, nil, []string{"id", "links", "location", "name"}, nil), nil
-}
-
-func consoleConnectionShow(c *app.Ctx) (any, error) {
-	o, err := c.GetKey(svc, "/os-console-auth-tokens/"+c.Args.Str("token"), "console", nil)
-	if err != nil {
-		return nil, err
-	}
-	return app.SDKShow(app.SDK("compute.ConsoleAuthToken", o), nil, []string{"id", "location", "name"}, nil), nil
-}
-
-// ---------------- hosts ----------------
-
-func hostList(c *app.Ctx) (any, error) {
-	c.Warn("API has been deprecated; consider using 'hypervisor list' instead.")
-	r, err := req21(c, "GET", "/os-hosts", nil)
-	if err != nil {
-		return nil, err
-	}
-	var hosts []M
-	for _, h := range app.ToMaps(r["hosts"]) {
-		if c.Args.IsSet("zone") && app.Str(h["zone"]) != c.Args.Str("zone") {
-			continue
-		}
-		hosts = append(hosts, h)
-	}
-	return app.MakeList(hosts, []app.Col{{Header: "Host Name"}, {Header: "Service"}, {Header: "Zone"}}), nil
-}
-
-func hostSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	c.Warn("API has been deprecated; consider using 'compute service set' instead.")
-	data := M{}
-	if a.Bool("enable") {
-		data["status"] = "enable"
-	}
-	if a.Bool("disable") {
-		data["status"] = "disable"
-	}
-	if a.Bool("enable_maintenance") {
-		data["maintenance_mode"] = "enable"
-	}
-	if a.Bool("disable_maintenance") {
-		data["maintenance_mode"] = "disable"
-	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	_, err := req21(c, "PUT", "/os-hosts/"+a.Str("host"), data)
-	return nil, err
-}
-
-func hostShow(c *app.Ctx) (any, error) {
-	c.Warn("API has been deprecated; consider using 'hypervisor show' instead.")
-	r, err := req21(c, "GET", "/os-hosts/"+c.Args.Str("host"), nil)
-	if err != nil {
-		return nil, err
-	}
-	var data []M
-	for _, res := range app.ToMaps(r["host"]) {
-		if m, ok := res["resource"].(M); ok {
-			data = append(data, m)
+	switch {
+	case c.Bool("enable"):
+		body["status"] = "enabled"
+	case c.Bool("disable"):
+		body["status"] = "disabled"
+		if c.Has("disable-reason") {
+			body["disabled_reason"] = c.Str("disable-reason")
 		}
 	}
-	return app.MakeList(data, []app.Col{{Header: "Host"}, {Header: "Project"}, {Header: "CPU"}, {Header: "Memory MB"}, {Header: "Disk GB"}}), nil
+	if c.Bool("up") || c.Bool("down") {
+		body["forced_down"] = c.Bool("down")
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	if err := c.RequireMV(svc, "2.53", c.Cmd.Name); err != nil {
+		return err
+	}
+	host, bin := c.Arg("host"), c.Arg("service")
+	items, err := c.GetAll(svc, "/os-services", "services", url.Values{"host": {host}, "binary": {bin}})
+	if err != nil {
+		return err
+	}
+	if len(items) != 1 {
+		return cli.Errorf("found %d compute services for host %q and binary %q", len(items), host, bin)
+	}
+	_, err = c.Put(svc, "/os-services/"+cli.S(items[0]["id"]), body)
+	return err
 }
 
-// ---------------- hypervisors ----------------
+func conLog(c *cli.Ctx) error {
+	sid, err := c.FindID(resServer, c.Arg("server"))
+	if err != nil {
+		return err
+	}
+	body := M{}
+	if c.Has("lines") {
+		body["length"] = c.Int("lines")
+	}
+	m, err := c.Post(svc, "/servers/"+sid+"/action", M{"os-getConsoleOutput": body})
+	if err != nil {
+		return err
+	}
+	out := cli.S(m["output"])
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	fmt.Fprint(c.Out, out)
+	return nil
+}
 
-func hypervisorList(c *app.Ctx) (any, error) {
-	a := c.Args
-	if a.Truthy("matching") && (a.Truthy("marker") || a.Truthy("limit")) {
-		return nil, app.Errorf("--matching is not compatible with --marker or --limit")
+func conURL(c *cli.Ctx) error {
+	t := conTypes[0]
+	for _, x := range conTypes {
+		if c.Bool(x[0]) {
+			t = x
+		}
+	}
+	if err := c.RequireMV(svc, "2.6", c.Cmd.Name); err != nil {
+		return err
+	}
+	sid, err := c.FindID(resServer, c.Arg("server"))
+	if err != nil {
+		return err
+	}
+	m, err := c.Post(svc, "/servers/"+sid+"/remote-consoles", M{"remote_console": M{"protocol": t[1], "type": t[2]}})
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(cli.Sub(m, "remote_console"))
+}
+
+func hostList(c *cli.Ctx) error {
+	c.UseMV(svc, "2.1")
+	m, err := c.Get(svc, "/os-hosts", cloud.Q("zone", c.Str("zone")))
+	if err != nil {
+		return err
+	}
+	return c.PrintList(cli.Maps(m["hosts"]), cli.Cols("Host Name", "host_name", "Service", "service", "Zone", "zone"))
+}
+
+func hostSet(c *cli.Ctx) error {
+	body := M{}
+	for flag, kv := range map[string][2]string{"enable": {"status", "enable"}, "disable": {"status", "disable"},
+		"enable-maintenance": {"maintenance_mode", "enable"}, "disable-maintenance": {"maintenance_mode", "disable"}} {
+		if c.Bool(flag) {
+			body[kv[0]] = kv[1]
+		}
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	c.UseMV(svc, "2.1")
+	_, err := c.Put(svc, "/os-hosts/"+url.PathEscape(c.Arg("host")), body)
+	return err
+}
+
+func hostShow(c *cli.Ctx) error {
+	c.UseMV(svc, "2.1")
+	m, err := c.Get(svc, "/os-hosts/"+url.PathEscape(c.Arg("host")), nil)
+	if err != nil {
+		return err
+	}
+	var items []M
+	for _, r := range cli.Maps(m["host"]) {
+		items = append(items, cli.Sub(r, "resource"))
+	}
+	return c.PrintList(items, cli.Cols("Host", "host", "Project", "project", "CPU", "cpu", "Memory MB", "memory_mb", "Disk GB", "disk_gb"))
+}
+
+func hvList(c *cli.Ctx) error {
+	if err := xtraMV(c, "2.33", "limit", "marker"); err != nil {
+		return err
 	}
 	q := url.Values{}
-	for _, k := range []string{"marker", "limit"} {
-		if a.Truthy(k) {
-			if !c.SupportsMV(svc, "2.33") {
-				return nil, app.Errorf("--os-compute-api-version 2.33 or greater is required to support the --%s option", k)
-			}
-			q.Set(k, a.Str(k))
-		}
+	xtraQuery(c, q, "limit", "marker")
+	pattern := c.Str("matching")
+	newAPI := c.MVAtLeast(svc, "2.53")
+	if pattern != "" && newAPI {
+		q.Set("hypervisor_hostname_pattern", pattern)
 	}
-	if a.Truthy("matching") {
-		q.Set("hypervisor_hostname_pattern", a.Str("matching"))
+	get := c.GetAll
+	if c.Has("limit") {
+		get = c.GetPage
 	}
-	data, err := c.List(svc, "/os-hypervisors/detail", "hypervisors", q)
+	items, err := get(svc, "/os-hypervisors/detail", "hypervisors", q)
+	if cloud.IsNotFound(err) && pattern != "" {
+		items, err = nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	data = app.SDKList("compute.Hypervisor", data)
-	cols := []app.Col{{Header: "ID", Key: "id"}, {Header: "Hypervisor Hostname", Key: "name"}, {Header: "Hypervisor Type", Key: "hypervisor_type"}, {Header: "Host IP", Key: "host_ip"}, {Header: "State", Key: "state"}}
-	if a.Bool("long") && !c.SupportsMV(svc, "2.88") {
-		cols = append(cols, app.Col{Header: "vCPUs Used", Key: "vcpus_used"}, app.Col{Header: "vCPUs", Key: "vcpus"}, app.Col{Header: "Memory MB Used", Key: "memory_used"}, app.Col{Header: "Memory MB", Key: "memory_size"})
+	if pattern != "" && !newAPI {
+		var keep []M
+		for _, h := range items {
+			if strings.Contains(cli.S(h["hypervisor_hostname"]), pattern) {
+				keep = append(keep, h)
+			}
+		}
+		items = keep
 	}
-	return app.MakeListNone(data, cols), nil
+	cols := cli.Cols("ID", "id", "Hypervisor Hostname", "hypervisor_hostname", "Hypervisor Type", "hypervisor_type", "Host IP", "host_ip", "State", "state")
+	if c.Bool("long") && !c.MVAtLeast(svc, "2.88") {
+		cols = append(cols, cli.Cols("vCPUs Used", "vcpus_used", "vCPUs", "vcpus", "Memory MB Used", "memory_mb_used", "Memory MB", "memory_mb")...)
+	}
+	return c.PrintList(items, cols)
 }
 
-var uptimeRe = regexp.MustCompile(`\s*(.+)\sup\s+(.+),\s+(.+)\susers?,\s+load average:\s(.+)`)
-
-func hypervisorShow(c *app.Ctx) (any, error) {
-	f := app.Finder{Svc: svc, Path: "/os-hypervisors", Key: "hypervisor", ListKey: "hypervisors", Resource: "Hypervisor", NameKey: "hypervisor_hostname", NoNameFilter: true}
-	hv, err := c.Find(f, c.Args.Str("hypervisor"))
-	if err != nil {
+func hvFind(c *cli.Ctx, ref string) (M, error) {
+	if _, err := strconv.ParseUint(ref, 10, 64); err == nil || cli.IsID(ref) {
+		o, err := c.GetRes(resHypervisor, ref)
+		if cloud.IsNotFound(err) {
+			return nil, &cli.NotFoundError{What: "hypervisor", Ref: ref}
+		}
+		return o, err
+	}
+	q := url.Values{}
+	if c.MVAtLeast(svc, "2.53") {
+		q.Set("hypervisor_hostname_pattern", ref)
+	}
+	items, err := c.GetAll(svc, "/os-hypervisors/detail", "hypervisors", q)
+	if err != nil && !cloud.IsNotFound(err) {
 		return nil, err
 	}
-	o, err := c.GetKey(svc, "/os-hypervisors/"+app.Str(hv["id"]), "hypervisor", nil)
-	if err != nil {
-		return nil, err
-	}
-	h := app.SDK("compute.Hypervisor", o)
-	aggs, err := c.List(svc, "/os-aggregates", "aggregates", nil)
-	if err != nil {
-		return nil, err
-	}
-	sd, _ := h["service_details"].(M)
-	members := []any{}
-	if len(aggs) > 0 {
-		host := app.Str(sd["host"])
-		cell := ""
-		if strings.Contains(host, "@") {
-			cell, host, _ = strings.Cut(host, "@")
-		}
-		for _, ag := range aggs {
-			name := app.Str(ag["name"])
-			in := false
-			for _, x := range app.Slice(ag["hosts"]) {
-				if app.Str(x) == host {
-					in = true
-				}
-			}
-			if in && (cell == "" || strings.Contains(name, cell)) {
-				members = append(members, ag["name"])
-			}
+	var found []M
+	for _, h := range items {
+		if cli.S(h["hypervisor_hostname"]) == ref {
+			found = append(found, h)
 		}
 	}
-	h["aggregates"] = members
-	var uptime string
-	if c.SupportsMV(svc, "2.88") {
-		uptime = app.Str(h["uptime"])
-		delete(h, "uptime")
-	} else {
-		delete(h, "uptime")
-		r, err := c.Get(svc, "/os-hypervisors/"+app.Str(h["id"])+"/uptime", nil)
-		if err != nil {
-			if he, ok := err.(*cloud.HTTPError); !ok || he.Status != 501 {
-				return nil, err
-			}
-		} else {
-			hu, _ := r["hypervisor"].(M)
-			uptime = app.Str(hu["uptime"])
-		}
+	switch len(found) {
+	case 0:
+		return nil, &cli.NotFoundError{What: "hypervisor", Ref: ref}
+	case 1:
+		return found[0], nil
 	}
-	if m := uptimeRe.FindStringSubmatch(uptime); m != nil {
-		h["host_time"], h["uptime"], h["users"], h["load_average"] = m[1], m[2], m[3], m[4]
-	}
-	h["service_id"] = sd["id"]
-	h["service_host"] = sd["host"]
-	delete(h, "service_details")
-	if !c.SupportsMV(svc, "2.28") {
-		var ci any = M{}
-		if s := app.Str(h["cpu_info"]); s != "" {
-			json.Unmarshal([]byte(s), &ci)
-		}
-		h["cpu_info"] = ci
-	}
-	cm := map[string]string{"name": "hypervisor_hostname"}
-	hidden := []string{"location", "servers"}
-	if c.SupportsMV(svc, "2.88") {
-		hidden = append(hidden, "current_workload", "disk_available", "local_disk_free", "local_disk_size", "local_disk_used", "memory_free", "memory_size", "memory_used", "running_vms", "vcpus_used", "vcpus")
-	} else {
-		for k, v := range map[string]string{"disk_available": "disk_available_least", "local_disk_free": "free_disk_gb", "local_disk_size": "local_gb", "local_disk_used": "local_gb_used", "memory_free": "free_ram_mb", "memory_used": "memory_mb_used", "memory_size": "memory_mb"} {
-			cm[k] = v
-		}
-	}
-	return app.SDKShow(h, cm, hidden, map[string]func(any) any{"cpu_info": app.FDict}), nil
+	return nil, cli.Errorf("%d hypervisors are named %q, use an ID", len(found), ref)
 }
 
-func hypervisorStatsShow(c *app.Ctx) (any, error) {
-	c.Warn("This command is deprecated.")
-	r, err := req21(c, "GET", "/os-hypervisors/statistics", nil)
+func hvShow(c *cli.Ctx) error {
+	h, err := hvFind(c, c.Arg("hypervisor"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	st, _ := r["hypervisor_statistics"].(M)
-	cm := map[string]string{"disk_available": "disk_available_least", "local_disk_free": "free_disk_gb", "local_disk_size": "local_gb", "local_disk_used": "local_gb_used", "memory_free": "free_ram_mb", "memory_size": "memory_mb", "memory_used": "memory_mb_used"}
-	return app.SDKShow(st, cm, []string{"id", "links", "location", "name"}, nil), nil
+	if !c.MVAtLeast(svc, "2.88") {
+		m, err := c.Get(svc, "/os-hypervisors/"+cli.S(h["id"])+"/uptime", nil)
+		if err != nil && !cloud.IsStatus(err, 501) {
+			return err
+		}
+		h["uptime"] = cli.Dig(m, "hypervisor", "uptime")
+	}
+	if s, ok := h["uptime"].(string); ok {
+		h["uptime"] = strings.TrimSpace(s)
+	}
+	if s, ok := h["cpu_info"].(string); ok {
+		var ci any
+		if json.Unmarshal([]byte(s), &ci) == nil {
+			h["cpu_info"] = ci
+		}
+	}
+	aggs, err := c.GetAll(svc, "/os-aggregates", "aggregates", nil)
+	if err != nil {
+		return err
+	}
+	host := cli.S(cli.Dig(h, "service", "host"))
+	names := []any{}
+	for _, a := range aggs {
+		hosts, _ := a["hosts"].([]any)
+		for _, x := range hosts {
+			if cli.S(x) == host {
+				names = append(names, a["name"])
+				break
+			}
+		}
+	}
+	h["aggregates"] = names
+	return c.PrintObj(h)
 }

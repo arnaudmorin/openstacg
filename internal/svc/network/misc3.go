@@ -3,831 +3,765 @@ package network
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
 var (
-	resSegRange = Res{SDK: "network.NetworkSegmentRange", Path: "/network_segment_ranges", Key: "network_segment_range", ListKey: "network_segment_ranges",
-		Resource: "NetworkSegmentRange", Hidden: []string{"location", "tenant_id"}}
-	resTrunk = Res{SDK: "network.Trunk", Path: "/trunks", Key: "trunk", ListKey: "trunks", Resource: "Trunk", Hidden: []string{"location", "tenant_id"},
-		Fmt: map[string]func(any) any{"admin_state_up": fmtAdmin, "sub_ports": app.FListDict}}
-	resPF = Res{SDK: "network.PortForwarding", Resource: "PortForwarding", Hidden: []string{"location", "tenant_id"}, NoName: true}
+	resSegRange = res("/network_segment_ranges", "network_segment_range", "network_segment_ranges", "network segment range")
+	resTrunk    = res("/trunks", "trunk", "trunks", "trunk")
 )
 
 func init() {
-	resSegment.Hidden = []string{"location", "tenant_id"}
-	resSubnetPool.ColumnMap = map[string]string{"default_prefix_length": "default_prefixlen", "is_shared": "shared", "maximum_prefix_length": "max_prefixlen", "minimum_prefix_length": "min_prefixlen"}
-	resSubnetPool.Hidden = []string{"location", "tenant_id"}
-	resSubnetPool.Fmt = map[string]func(any) any{"prefixes": app.FList, "tags": app.FList}
-	r := app.Register
-	r("floating ip port forwarding create", pfCreate)
-	r("floating ip port forwarding delete", pfDelete)
-	r("floating ip port forwarding list", pfList)
-	r("floating ip port forwarding set", pfSet)
-	r("floating ip port forwarding show", pfShow)
-	r("network segment create", segmentCreate)
-	r("network segment delete", func(c *app.Ctx) (any, error) {
-		return resSegment.SimpleDelete(c, "network_segment", "network segment", "network segments")
-	})
-	r("network segment list", segmentList)
-	r("network segment set", segmentSet)
-	r("network segment show", func(c *app.Ctx) (any, error) { return showRes(c, resSegment, "network_segment") })
-	r("network segment range create", segRangeCreate)
-	r("network segment range delete", segRangeDelete)
-	r("network segment range list", segRangeList)
-	r("network segment range set", segRangeSet)
-	r("network segment range show", segRangeShow)
-	r("network service provider list", func(c *app.Ctx) (any, error) {
-		data, err := c.List(svc, "/service-providers", "service_providers", nil)
-		if err != nil {
-			return nil, err
-		}
-		return List(app.SDKList("network.ServiceProvider", data), []app.Col{{Header: "Service Type", Key: "service_type"}, {Header: "Name", Key: "name"}, {Header: "Default", Key: "is_default"}}), nil
-	})
-	r("network trunk create", trunkCreate)
-	r("network trunk delete", trunkDelete)
-	r("network trunk list", trunkList)
-	r("network trunk set", trunkSet)
-	r("network trunk show", trunkShow)
-	r("network trunk unset", trunkUnset)
-	r("network subport list", subportList)
-	r("subnet pool create", subnetPoolCreate)
-	r("subnet pool delete", func(c *app.Ctx) (any, error) {
-		return resSubnetPool.SimpleDelete(c, "subnet_pool", "subnet pool", "subnet pools")
-	})
-	r("subnet pool list", subnetPoolList)
-	r("subnet pool set", subnetPoolSet)
-	r("subnet pool show", func(c *app.Ctx) (any, error) { return showRes(c, resSubnetPool, "subnet_pool") })
-	r("subnet pool unset", func(c *app.Ctx) (any, error) {
-		o, err := resSubnetPool.Find(c, c.Args.Str("subnet_pool"))
-		if err != nil {
-			return nil, err
-		}
-		return nil, updateTagsForUnset(c, "/subnetpools/"+app.Str(o["id"]), o)
-	})
+	pfArg := cli.Pos("floating_ip", "Floating IP the port forwarding belongs to (IP address or ID)")
+	pfIDArg := cli.Pos("port_forwarding_id", "Port forwarding (ID)")
+	pfFlags := []cli.Flag{
+		cli.Str("port", "Internal port (name or ID)"),
+		cli.Str("internal-ip-address", "Fixed IPv4 address of the internal port"),
+		cli.Str("internal-protocol-port", "Internal protocol port number or range (<first>:<last>)"),
+		cli.Str("external-protocol-port", "Floating IP protocol port number or range (<first>:<last>)"),
+		cli.Str("protocol", "IP protocol, e.g. tcp, udp"),
+		cli.Str("description", "Port forwarding description"),
+	}
+	subportFlag := cli.List("subport", "Subport to add: port=<name or ID>,segmentation-type=<type>,segmentation-id=<ID> (repeatable)").Meta("<spec>")
+	poolFlags := []cli.Flag{
+		cli.List("pool-prefix", "Subnet pool prefix in CIDR notation (repeatable)").Meta("<cidr>"),
+		cli.Int("default-prefix-length", "Default prefix length"),
+		cli.Int("min-prefix-length", "Minimum prefix length"),
+		cli.Int("max-prefix-length", "Maximum prefix length"),
+		cli.Str("address-scope", "Address scope (name or ID)"),
+		cli.Bool("default", "Use as the default subnet pool"),
+		cli.Bool("no-default", "Do not use as the default subnet pool"),
+		cli.Str("description", "Subnet pool description"),
+		cli.Int("default-quota", "Default per-project quota, in number of IP addresses"),
+	}
+
+	cli.Register("network",
+		cli.Cmd{
+			Name: "floating ip port forwarding create", Help: "Create a floating IP port forwarding", Out: cli.OutShow,
+			Args:  []cli.Arg{pfArg},
+			Flags: m3Req(pfFlags, "port", "internal-ip-address", "internal-protocol-port", "external-protocol-port", "protocol"),
+			Run: func(c *cli.Ctx) error {
+				path, attrs, err := m3PFAttrs(c)
+				if err != nil {
+					return err
+				}
+				m, err := c.Post(svc, path, M{"port_forwarding": attrs})
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(cli.Sub(m, "port_forwarding"))
+			},
+		},
+		cli.Cmd{
+			Name: "floating ip port forwarding delete", Help: "Delete floating IP port forwardings",
+			Args: []cli.Arg{pfArg, cli.PosMany("port_forwarding_id", "Port forwarding (ID)")},
+			Run: func(c *cli.Ctx) error {
+				path, err := m3PFPath(c)
+				if err != nil {
+					return err
+				}
+				return c.Each(c.Args("port_forwarding_id"), "port forwarding", func(id string) error {
+					return c.Delete(svc, path+"/"+url.PathEscape(id))
+				})
+			},
+		},
+		cli.Cmd{
+			Name: "floating ip port forwarding list", Help: "List floating IP port forwardings", Out: cli.OutList,
+			Args: []cli.Arg{pfArg},
+			Flags: []cli.Flag{
+				cli.Str("port", "Filter by internal port (name or ID)"),
+				cli.Str("external-protocol-port", "Filter by floating IP protocol port number or range"),
+				cli.Str("protocol", "Filter by protocol"),
+			},
+			Run: m3PFList,
+		},
+		cli.Cmd{
+			Name: "floating ip port forwarding set", Help: "Set floating IP port forwarding properties",
+			Args: []cli.Arg{pfArg, pfIDArg}, Flags: pfFlags,
+			Run: func(c *cli.Ctx) error {
+				path, attrs, err := m3PFAttrs(c)
+				if err != nil || len(attrs) == 0 {
+					return err
+				}
+				_, err = c.Put(svc, path+"/"+url.PathEscape(c.Arg("port_forwarding_id")), M{"port_forwarding": attrs})
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "floating ip port forwarding show", Help: "Show floating IP port forwarding details", Out: cli.OutShow,
+			Args: []cli.Arg{pfArg, pfIDArg},
+			Run: func(c *cli.Ctx) error {
+				path, err := m3PFPath(c)
+				if err != nil {
+					return err
+				}
+				m, err := c.Get(svc, path+"/"+url.PathEscape(c.Arg("port_forwarding_id")), nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(cli.Sub(m, "port_forwarding"))
+			},
+		},
+
+		cli.Cmd{
+			Name: "network segment create", Help: "Create a network segment", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "Segment name")},
+			Flags: []cli.Flag{
+				cli.Str("description", "Segment description"),
+				cli.Str("physical-network", "Physical network name"),
+				cli.Int("segment", "Segment identifier (VLAN ID, tunnel ID)"),
+				cli.Str("network", "Network the segment belongs to (name or ID)").Req(),
+				cli.Str("network-type", "Network type").Req().OneOf("flat", "geneve", "gre", "local", "vlan", "vxlan"),
+			},
+			Run: func(c *cli.Ctx) error {
+				nid, err := c.FindID(resNetwork, c.Str("network"))
+				if err != nil {
+					return err
+				}
+				attrs := M{"name": c.Arg("name"), "network_id": nid, "network_type": c.Str("network-type")}
+				setStr(c, attrs, "description", "description")
+				setStr(c, attrs, "physical-network", "physical_network")
+				setInt(c, attrs, "segment", "segmentation_id")
+				return qosCreate(c, resSegment, attrs)
+			},
+		},
+		cli.Cmd{Name: "network segment delete", Help: "Delete network segments", Args: []cli.Arg{cli.PosMany("network_segment", "Segment (name or ID)")}, Run: del(resSegment, "network_segment")},
+		cli.Cmd{
+			Name: "network segment list", Help: "List network segments", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Str("network", "List segments of this network (name or ID)"),
+			},
+			Run: func(c *cli.Ctx) error {
+				q := url.Values{}
+				if n := c.Str("network"); n != "" {
+					id, err := c.FindID(resNetwork, n)
+					if err != nil {
+						return err
+					}
+					q.Set("network_id", id)
+				}
+				cols := cli.Cols("ID", "id", "Name", "name", "Network", "network_id", "Network Type", "network_type", "Segment", "segmentation_id")
+				if c.Bool("long") {
+					cols = append(cols, cli.Cols("Physical Network", "physical_network")...)
+				}
+				return qosList(c, resSegment, q, cols)
+			},
+		},
+		cli.Cmd{
+			Name: "network segment set", Help: "Set network segment properties",
+			Args:  []cli.Arg{cli.Pos("network_segment", "Segment (name or ID)")},
+			Flags: []cli.Flag{cli.Str("name", "New name"), cli.Str("description", "Segment description")},
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "name", "name")
+				setStr(c, attrs, "description", "description")
+				return qosSet(c, resSegment, c.Arg("network_segment"), attrs)
+			},
+		},
+		cli.Cmd{Name: "network segment show", Help: "Show network segment details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("network_segment", "Segment (name or ID)")}, Run: show(resSegment, "network_segment")},
+
+		cli.Cmd{
+			Name: "network segment range create", Help: "Create a network segment range", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "Segment range name")},
+			Flags: join([]cli.Flag{
+				cli.Bool("private", "Assign the range to a project"),
+				cli.Bool("shared", "Share the range with all projects (default)"),
+				cli.Str("network-type", "Network type").Req().OneOf("geneve", "gre", "vlan", "vxlan"),
+				cli.Str("physical-network", "Physical network name (vlan only)"),
+				cli.Int("minimum", "Minimum segment identifier").Req(),
+				cli.Int("maximum", "Maximum segment identifier").Req(),
+			}, projectFlags),
+			Excl: [][]string{{"private", "shared"}},
+			Run:  m3RangeCreate,
+		},
+		cli.Cmd{Name: "network segment range delete", Help: "Delete network segment ranges", Args: []cli.Arg{cli.PosMany("network_segment_range", "Segment range (name or ID)")}, Run: del(resSegRange, "network_segment_range")},
+		cli.Cmd{
+			Name: "network segment range list", Help: "List network segment ranges", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Bool("used", "List ranges having segments in use"),
+				cli.Bool("unused", "List ranges having no segment in use"),
+				cli.Bool("available", "List ranges having available segments"),
+				cli.Bool("unavailable", "List ranges without available segments"),
+			},
+			Excl: [][]string{{"used", "unused"}, {"available", "unavailable"}},
+			Run:  m3RangeList,
+		},
+		cli.Cmd{
+			Name: "network segment range set", Help: "Set network segment range properties",
+			Args: []cli.Arg{cli.Pos("network_segment_range", "Segment range (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Int("minimum", "Minimum segment identifier"),
+				cli.Int("maximum", "Maximum segment identifier"),
+			},
+			Run: func(c *cli.Ctx) error {
+				if c.Has("minimum") != c.Has("maximum") {
+					return cli.Errorf("--minimum and --maximum must be given together")
+				}
+				attrs := M{}
+				setStr(c, attrs, "name", "name")
+				setInt(c, attrs, "minimum", "minimum")
+				setInt(c, attrs, "maximum", "maximum")
+				return qosSet(c, resSegRange, c.Arg("network_segment_range"), attrs)
+			},
+		},
+		cli.Cmd{
+			Name: "network segment range show", Help: "Show network segment range details", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("network_segment_range", "Segment range (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				o, err := c.Find(resSegRange, c.Arg("network_segment_range"))
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(m3RangeFmt(o))
+			},
+		},
+
+		cli.Cmd{
+			Name: "network service provider list", Help: "List service providers", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				items, err := c.GetAll(svc, "/service-providers", "service_providers", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(items, cli.Cols("Service Type", "service_type", "Name", "name", "Default", "default"))
+			},
+		},
+
+		cli.Cmd{
+			Name: "network trunk create", Help: "Create a network trunk", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "Trunk name")},
+			Flags: join([]cli.Flag{
+				cli.Str("description", "Trunk description"),
+				cli.Str("parent-port", "Parent port (name or ID)").Req(),
+				subportFlag,
+				cli.Bool("enable", "Enable the trunk (default)"),
+				cli.Bool("disable", "Disable the trunk"),
+			}, projectFlags),
+			Excl: [][]string{{"enable", "disable"}},
+			Run:  m3TrunkCreate,
+		},
+		cli.Cmd{Name: "network trunk delete", Help: "Delete network trunks", Args: []cli.Arg{cli.PosMany("trunk", "Trunk (name or ID)")}, Run: del(resTrunk, "trunk")},
+		cli.Cmd{
+			Name: "network trunk list", Help: "List network trunks", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Bool("long", "List more fields")},
+			Run: func(c *cli.Ctx) error {
+				cols := cli.Cols("ID", "id", "Name", "name", "Parent Port", "port_id", "Description", "description")
+				if c.Bool("long") {
+					cols = append(cols, cli.Cols("Status", "status", "State", "admin_state_up", "Created At", "created_at", "Updated At", "updated_at")...)
+					cols[5].Fmt = adminState
+				}
+				return qosList(c, resTrunk, url.Values{}, cols)
+			},
+		},
+		cli.Cmd{
+			Name: "network trunk set", Help: "Set network trunk properties",
+			Args: []cli.Arg{cli.Pos("trunk", "Trunk (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Str("description", "Trunk description"),
+				subportFlag,
+				cli.Bool("enable", "Enable the trunk"),
+				cli.Bool("disable", "Disable the trunk"),
+			},
+			Excl: [][]string{{"enable", "disable"}},
+			Run:  m3TrunkSet,
+		},
+		cli.Cmd{Name: "network trunk show", Help: "Show network trunk details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("trunk", "Trunk (name or ID)")}, Run: show(resTrunk, "trunk")},
+		cli.Cmd{
+			Name: "network trunk unset", Help: "Remove subports from a network trunk",
+			Args:  []cli.Arg{cli.Pos("trunk", "Trunk (name or ID)")},
+			Flags: []cli.Flag{cli.List("subport", "Subport to remove (port name or ID, repeatable)").Req()},
+			Run: func(c *cli.Ctx) error {
+				var subs []any
+				for _, p := range c.List("subport") {
+					id, err := c.FindID(resPort, p)
+					if err != nil {
+						return err
+					}
+					subs = append(subs, M{"port_id": id})
+				}
+				tid, err := c.FindID(resTrunk, c.Arg("trunk"))
+				if err != nil {
+					return err
+				}
+				_, err = c.Put(svc, "/trunks/"+tid+"/remove_subports", M{"sub_ports": subs})
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "network subport list", Help: "List the subports of a network trunk", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Str("trunk", "Trunk (name or ID)").Req()},
+			Run: func(c *cli.Ctx) error {
+				tid, err := c.FindID(resTrunk, c.Str("trunk"))
+				if err != nil {
+					return err
+				}
+				m, err := c.Get(svc, "/trunks/"+tid+"/get_subports", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintList(cli.Maps(m["sub_ports"]), cli.Cols("Port", "port_id", "Segmentation Type", "segmentation_type", "Segmentation ID", "segmentation_id"))
+			},
+		},
+
+		cli.Cmd{
+			Name: "subnet pool create", Help: "Create a subnet pool", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "Subnet pool name")},
+			Flags: join(m3Req(poolFlags, "pool-prefix"), []cli.Flag{
+				cli.Bool("share", "Share the subnet pool between projects"),
+				cli.Bool("no-share", "Do not share the subnet pool between projects"),
+			}, projectFlags, tagSetFlags("subnet pool")),
+			Excl: [][]string{{"default", "no-default"}, {"share", "no-share"}, {"tag", "no-tag"}},
+			Run:  m3PoolCreate,
+		},
+		cli.Cmd{Name: "subnet pool delete", Help: "Delete subnet pools", Args: []cli.Arg{cli.PosMany("subnet_pool", "Subnet pool (name or ID)")}, Run: del(resSubnetPool, "subnet_pool")},
+		cli.Cmd{
+			Name: "subnet pool list", Help: "List subnet pools", Out: cli.OutList,
+			Flags: join([]cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Bool("share", "List shared subnet pools"),
+				cli.Bool("no-share", "List non-shared subnet pools"),
+				cli.Bool("default", "List default subnet pools"),
+				cli.Bool("no-default", "List non-default subnet pools"),
+				cli.Str("name", "Filter by name"),
+				cli.Str("address-scope", "Filter by address scope (name or ID)"),
+			}, projectFlags, tagFilterFlags("subnet pool")),
+			Excl: [][]string{{"share", "no-share"}, {"default", "no-default"}},
+			Run:  m3PoolList,
+		},
+		cli.Cmd{
+			Name: "subnet pool set", Help: "Set subnet pool properties",
+			Args: []cli.Arg{cli.Pos("subnet_pool", "Subnet pool (name or ID)")},
+			Flags: join([]cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Bool("no-address-scope", "Remove the address scope"),
+			}, poolFlags, tagSetFlags("subnet pool")),
+			Excl: [][]string{{"address-scope", "no-address-scope"}, {"default", "no-default"}},
+			Run:  m3PoolSet,
+		},
+		cli.Cmd{Name: "subnet pool show", Help: "Show subnet pool details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("subnet_pool", "Subnet pool (name or ID)")}, Run: show(resSubnetPool, "subnet_pool")},
+		cli.Cmd{
+			Name: "subnet pool unset", Help: "Unset subnet pool properties",
+			Args:  []cli.Arg{cli.Pos("subnet_pool", "Subnet pool (name or ID)")},
+			Flags: tagUnsetFlags("subnet pool"),
+			Excl:  [][]string{{"tag", "all-tag"}},
+			Run: func(c *cli.Ctx) error {
+				o, err := c.Find(resSubnetPool, c.Arg("subnet_pool"))
+				if err != nil {
+					return err
+				}
+				return applyTags(c, "/subnetpools/"+cli.S(o["id"]), o, true)
+			},
+		},
+	)
 }
 
-// ---------------- port forwarding ----------------
-
-func portRanges(c *app.Ctx, attrs M) error {
-	parse := func(s string) ([]int, error) {
-		var out []int
-		if s == "" {
-			return out, nil
-		}
-		for _, p := range strings.Split(s, ":") {
-			n, err := strconv.Atoi(p)
-			if err != nil {
-				return nil, app.Errorf("invalid literal for int() with base 10: '%s'", p)
+func m3Req(flags []cli.Flag, names ...string) []cli.Flag {
+	out := append([]cli.Flag{}, flags...)
+	for i, f := range out {
+		for _, n := range names {
+			if f.Name == n {
+				out[i] = f.Req()
 			}
-			out = append(out, n)
-		}
-		return out, nil
-	}
-	in, ex := c.Args.Str("internal_protocol_port"), c.Args.Str("external_protocol_port")
-	ip, err := parse(in)
-	if err != nil {
-		return err
-	}
-	ep, err := parse(ex)
-	if err != nil {
-		return err
-	}
-	diff := func(p []int) (int, error) {
-		if len(p) == 0 {
-			return 0, nil
-		}
-		d := p[len(p)-1] - p[0]
-		if d < 0 {
-			return 0, app.Errorf("The last number in port range must be greater or equal to the first")
-		}
-		return d, nil
-	}
-	id, err := diff(ip)
-	if err != nil {
-		return err
-	}
-	ed, err := diff(ep)
-	if err != nil {
-		return err
-	}
-	if id != 0 && id != ed {
-		return app.Errorf("The relation between internal and external ports does not match the pattern 1:N and N:N")
-	}
-	for _, p := range append(append([]int{}, ep...), ip...) {
-		if p <= 0 || p > 65535 {
-			return app.Errorf("The port number range is <1-65535>")
 		}
 	}
-	if in != "" {
-		if strings.Contains(in, ":") {
-			attrs["internal_port_range"] = in
-		} else {
-			attrs["internal_port"] = ip[0]
-		}
-	}
-	if ex != "" {
-		if strings.Contains(ex, ":") {
-			attrs["external_port_range"] = ex
-		} else {
-			attrs["external_port"] = ep[0]
-		}
-	}
-	return nil
+	return out
 }
 
-func pfShowObj(o M) any { return app.SDKShow(app.SDK(resPF.SDK, o), nil, resPF.Hidden, nil) }
-
-func pfCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	fip, err := resFIP.findFIP(c, a.Str("floating_ip"))
+func m3PFPath(c *cli.Ctx) (string, error) {
+	id, err := c.FindID(resFloatingIP, c.Arg("floating_ip"))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
+	return "/floatingips/" + id + "/port_forwardings", nil
+}
+
+func m3PortRange(flag, s string) (first, last int, err error) {
+	a, b, isRange := strings.Cut(s, ":")
+	if first, err = strconv.Atoi(a); err == nil && isRange {
+		last, err = strconv.Atoi(b)
+	} else {
+		last = first
+	}
+	switch {
+	case err != nil:
+		return 0, 0, cli.Errorf("--%s: invalid port or range %q", flag, s)
+	case first < 1 || last > 65535:
+		return 0, 0, cli.Errorf("--%s: ports must be within 1-65535", flag)
+	case last < first:
+		return 0, 0, cli.Errorf("--%s: the last port must be greater or equal to the first", flag)
+	}
+	return first, last, nil
+}
+
+func m3PFAttrs(c *cli.Ctx) (string, M, error) {
 	attrs := M{}
-	if err := portRanges(c, attrs); err != nil {
-		return nil, err
-	}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
+	sizes := map[string]int{}
+	for _, side := range []string{"internal", "external"} {
+		flag := side + "-protocol-port"
+		if !c.Has(flag) {
+			continue
+		}
+		v := c.Str(flag)
+		first, last, err := m3PortRange(flag, v)
 		if err != nil {
-			return nil, err
+			return "", nil, err
+		}
+		sizes[side] = last - first
+		if strings.Contains(v, ":") {
+			attrs[side+"_port_range"] = v
+		} else {
+			attrs[side+"_port"] = first
+		}
+	}
+	if n, ok := sizes["internal"]; ok && n != 0 && c.Has("external-protocol-port") && n != sizes["external"] {
+		return "", nil, cli.Errorf("internal and external port ranges must be 1:N or N:N")
+	}
+	if p := c.Str("port"); p != "" {
+		id, err := c.FindID(resPort, p)
+		if err != nil {
+			return "", nil, err
 		}
 		attrs["internal_port_id"] = id
 	}
-	attrs["internal_ip_address"] = a.Raw("internal_ip_address")
-	attrs["protocol"] = a.Raw("protocol")
-	setIfNotNone(c, attrs, "description", "description")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := c.PostKey(svc, "/floatingips/"+app.Str(fip["id"])+"/port_forwardings", "port_forwarding", M{"port_forwarding": attrs})
-	if err != nil {
-		return nil, err
-	}
-	return pfShowObj(o), nil
+	setStr(c, attrs, "internal-ip-address", "internal_ip_address")
+	setStr(c, attrs, "protocol", "protocol")
+	setStr(c, attrs, "description", "description")
+	path, err := m3PFPath(c)
+	return path, attrs, err
 }
 
-func pfDelete(c *app.Ctx) (any, error) {
-	fip, err := resFIP.findFIP(c, c.Args.Str("floating_ip"))
-	if err != nil {
-		return nil, err
-	}
-	items := c.Args.List("port_forwarding_id")
-	failed := 0
-	for _, id := range items {
-		if err := c.Delete(svc, "/floatingips/"+app.Str(fip["id"])+"/port_forwardings/"+id); err != nil {
-			failed++
-			c.Error("Failed to delete floating IP port forwarding '%s': %s", id, err)
-		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d Port forwarding failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func pfList(c *app.Ctx) (any, error) {
-	a := c.Args
+func m3PFList(c *cli.Ctx) error {
 	q := url.Values{}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
+	if p := c.Str("port"); p != "" {
+		id, err := c.FindID(resPort, p)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		q.Set("internal_port_id", id)
 	}
-	if ex := a.Str("external_protocol_port"); ex != "" {
-		if strings.Contains(ex, ":") {
-			q.Set("external_port_range", ex)
+	if v := c.Str("external-protocol-port"); v != "" {
+		first, _, err := m3PortRange("external-protocol-port", v)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(v, ":") {
+			q.Set("external_port_range", v)
 		} else {
-			n, err := strconv.Atoi(ex)
-			if err != nil {
-				return nil, app.Errorf("invalid literal for int() with base 10: '%s'", ex)
-			}
-			q.Set("external_port", strconv.Itoa(n))
+			q.Set("external_port", strconv.Itoa(first))
 		}
 	}
-	if a.IsSet("protocol") {
-		q.Set("protocol", a.Str("protocol"))
+	if v := c.Str("protocol"); v != "" {
+		q.Set("protocol", v)
 	}
-	fip, err := resFIP.findFIP(c, a.Str("floating_ip"))
+	path, err := m3PFPath(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	data, err := c.List(svc, "/floatingips/"+app.Str(fip["id"])+"/port_forwardings", "port_forwardings", q)
+	cols := cli.Cols("ID", "id", "Internal Port ID", "internal_port_id", "Internal IP Address", "internal_ip_address",
+		"Internal Port", "internal_port", "Internal Port Range", "internal_port_range", "External Port", "external_port",
+		"External Port Range", "external_port_range", "Protocol", "protocol", "Description", "description")
+	fields(q, cols)
+	items, err := c.GetAll(svc, path, "port_forwardings", q)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	data = app.SDKList(resPF.SDK, data)
-	hdrs := []string{"ID", "Internal Port ID", "Internal IP Address", "Internal Port", "Internal Port Range", "External Port", "External Port Range", "Protocol", "Description"}
-	keys := []string{"id", "internal_port_id", "internal_ip_address", "internal_port", "internal_port_range", "external_port", "external_port_range", "protocol", "description"}
-	var cols []app.Col
-	for i := range hdrs {
-		cols = append(cols, app.Col{Header: hdrs[i], Key: keys[i]})
-	}
-	return List(data, cols), nil
+	return c.PrintList(items, cols)
 }
 
-func pfSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	fip, err := resFIP.findFIP(c, a.Str("floating_ip"))
-	if err != nil {
-		return nil, err
+func m3RangeCreate(c *cli.Ctx) error {
+	if c.Has("project") && !c.Bool("private") {
+		return cli.Errorf("--project is only allowed with --private")
 	}
-	attrs := M{}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
+	if c.Has("physical-network") && c.Str("network-type") != "vlan" {
+		return cli.Errorf("--physical-network is only allowed with --network-type vlan")
+	}
+	attrs := M{"name": c.Arg("name"), "shared": !c.Bool("private"), "network_type": c.Str("network-type"),
+		"minimum": c.Int("minimum"), "maximum": c.Int("maximum")}
+	setStr(c, attrs, "physical-network", "physical_network")
+	if c.Bool("private") && !c.Has("project") {
+		s, err := c.Session()
 		if err != nil {
-			return nil, err
+			return err
 		}
-		attrs["internal_port_id"] = id
+		attrs["project_id"] = s.ProjectID()
 	}
-	setIfTruthy(c, attrs, "internal_ip_address", "internal_ip_address")
-	if err := portRanges(c, attrs); err != nil {
-		return nil, err
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
+		if err != nil {
+			return err
+		}
+		attrs["project_id"] = id
 	}
-	setIfTruthy(c, attrs, "protocol", "protocol")
-	setIfNotNone(c, attrs, "description", "description")
-	ep, err := extraProps(c, false)
+	o, err := create(c, resSegRange, attrs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	merge(attrs, ep)
-	_, err = c.Put(svc, "/floatingips/"+app.Str(fip["id"])+"/port_forwardings/"+a.Str("port_forwarding_id"), M{"port_forwarding": attrs})
-	return nil, err
+	return c.PrintObj(m3RangeFmt(o))
 }
 
-func pfShow(c *app.Ctx) (any, error) {
-	fip, err := resFIP.findFIP(c, c.Args.Str("floating_ip"))
-	if err != nil {
-		return nil, err
-	}
-	f := app.Finder{Svc: svc, Path: "/floatingips/" + app.Str(fip["id"]) + "/port_forwardings", Key: "port_forwarding", ListKey: "port_forwardings", Resource: "PortForwarding", NoNameFilter: true}
-	o, err := c.Find(f, c.Args.Str("port_forwarding_id"))
-	if err != nil {
-		return nil, err
-	}
-	return pfShowObj(o), nil
-}
-
-// ---------------- segments ----------------
-
-func segmentCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	nid, err := resNetwork.ID(c, a.Str("network"))
-	if err != nil {
-		return nil, err
-	}
-	attrs := M{"name": a.Str("name"), "network_id": nid, "network_type": a.Raw("network_type")}
-	setIfNotNone(c, attrs, "description", "description")
-	setIfNotNone(c, attrs, "physical_network", "physical_network")
-	if a.IsSet("segment") {
-		attrs["segmentation_id"] = a.Int("segment")
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resSegment.Create(c, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return resSegment.Show(o), nil
-}
-
-func segmentList(c *app.Ctx) (any, error) {
+func m3RangeList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name", "Default", "default", "Shared", "shared", "Project ID", "project_id",
+		"Network Type", "network_type", "Physical Network", "physical_network", "Minimum ID", "minimum", "Maximum ID", "maximum")
+	long := c.Bool("long") || c.Bool("used") || c.Bool("unused") || c.Bool("available") || c.Bool("unavailable")
 	q := url.Values{}
-	if c.Args.Truthy("network") {
-		id, err := resNetwork.ID(c, c.Args.Str("network"))
-		if err != nil {
-			return nil, err
+	if long {
+		cols = append(cols, cli.Cols("Used", "used", "Available", "available")...)
+	}
+	fields(q, cols)
+	items, err := c.GetAll(svc, resSegRange.Path, resSegRange.ListKey, q)
+	if err != nil {
+		return err
+	}
+	var out []M
+	for _, o := range items {
+		avail, used := cli.Truthy(o["available"]), cli.Truthy(o["used"])
+		if (c.Bool("available") && !avail) || (c.Bool("unavailable") && avail) || (c.Bool("used") && !used) || (c.Bool("unused") && used) {
+			continue
 		}
-		q.Set("network_id", id)
+		if long {
+			o = m3RangeFmt(o)
+		}
+		out = append(out, o)
 	}
-	data, err := resSegment.ListObjs(c, q)
-	if err != nil {
-		return nil, err
-	}
-	cols := resSegment.Cols("ID", "id", "Name", "name", "Network", "network_id", "Network Type", "network_type", "Segment", "segmentation_id")
-	if c.Args.Bool("long") {
-		cols = append(cols, resSegment.Cols("Physical Network", "physical_network")...)
-	}
-	return List(data, cols), nil
+	return c.PrintList(out, cols)
 }
 
-func segmentSet(c *app.Ctx) (any, error) {
-	o, err := resSegment.Find(c, c.Args.Str("network_segment"))
-	if err != nil {
-		return nil, err
+// m3RangeFmt condenses "available" (list of IDs) and "used" ({ID: project})
+// into ranges like "100-199".
+func m3RangeFmt(o M) M {
+	if a, ok := o["available"].([]any); ok {
+		o["available"] = m3Ranges(a)
 	}
-	attrs := M{}
-	setIfNotNone(c, attrs, "description", "description")
-	setIfNotNone(c, attrs, "name", "name")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
+	if u, ok := o["used"].(M); ok {
+		byProject := map[string][]any{}
+		for id, p := range u {
+			byProject[cli.S(p)] = append(byProject[cli.S(p)], id)
+		}
+		used := M{}
+		for p, ids := range byProject {
+			used[p] = m3Ranges(ids)
+		}
+		o["used"] = used
 	}
-	merge(attrs, ep)
-	_, err = resSegment.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
+	return o
 }
 
-// ---------------- segment ranges ----------------
-
-func checkSegRangeExt(c *app.Ctx, op string) error {
-	e, err := findExtension(c, "network-segment-range")
-	if err == nil && e == nil {
-		err = app.Errorf("No Extension found for network-segment-range")
-	}
-	if err != nil {
-		return app.Errorf("Network segment range%s not supported by Network API: %s", op, err)
-	}
-	return nil
-}
-
-func getRanges(items []any) []any {
-	var ns []int
-	for _, x := range items {
-		n, _ := strconv.Atoi(app.Str(x))
-		ns = append(ns, n)
+func m3Ranges(ids []any) []string {
+	ns := make([]int, 0, len(ids))
+	for _, x := range ids {
+		if n, err := strconv.Atoi(cli.S(x)); err == nil {
+			ns = append(ns, n)
+		}
 	}
 	sort.Ints(ns)
-	out := []any{}
+	out := []string{}
 	for i := 0; i < len(ns); {
 		j := i
-		for j+1 < len(ns) && ns[j+1]-ns[j] == 1 {
+		for j+1 < len(ns) && ns[j+1] == ns[j]+1 {
 			j++
 		}
-		if ns[i] != ns[j] {
-			out = append(out, fmt.Sprintf("%d-%d", ns[i], ns[j]))
-		} else {
+		if i == j {
 			out = append(out, strconv.Itoa(ns[i]))
+		} else {
+			out = append(out, fmt.Sprintf("%d-%d", ns[i], ns[j]))
 		}
 		i = j + 1
 	}
 	return out
 }
 
-func segRangeExtra(d M) {
-	d["available"] = getRanges(app.Slice(d["available"]))
-	used := map[string][]any{}
-	var order []string
-	um := app.ToMapAny(d["used"])
-	for _, k := range output.KeysInOrder(um) {
-		v := app.Str(um[k])
-		if _, ok := used[v]; !ok {
-			order = append(order, v)
-		}
-		used[v] = append(used[v], k)
-	}
-	out := M{}
-	for _, k := range order {
-		out[k] = getRanges(used[k])
-	}
-	output.RegisterOrder(out, order)
-	d["used"] = out
-}
-
-func segRangeShowObj(o M) any {
-	d := app.SDK(resSegRange.SDK, o)
-	segRangeExtra(d)
-	return app.SDKShow(d, nil, resSegRange.Hidden, nil)
-}
-
-func segRangeCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	if err := checkSegRangeExt(c, " create"); err != nil {
-		return nil, err
-	}
-	if !a.Bool("private") && a.Truthy("project") {
-		return nil, app.Errorf("--project is only allowed with --private")
-	}
-	if strings.ToLower(a.Str("network_type")) != "vlan" && a.Truthy("physical_network") {
-		return nil, app.Errorf("--physical-network is only allowed with --network-type vlan")
-	}
-	attrs := M{}
-	if a.Bool("shared") || a.Bool("private") {
-		attrs["shared"] = a.Bool("shared")
-	} else {
-		attrs["shared"] = true
-	}
-	attrs["network_type"] = a.Raw("network_type")
-	attrs["minimum"] = a.Raw("minimum")
-	attrs["maximum"] = a.Raw("maximum")
-	setIfTruthy(c, attrs, "name", "name")
-	if a.Truthy("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["project_id"] = id
-	} else if attrs["shared"] == false {
-		attrs["project_id"] = c.S().ProjectID()
-	}
-	setIfTruthy(c, attrs, "physical_network", "physical_network")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resSegRange.Create(c, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return segRangeShowObj(o), nil
-}
-
-func segRangeDelete(c *app.Ctx) (any, error) {
-	if err := checkSegRangeExt(c, " delete"); err != nil {
-		return nil, err
-	}
-	return resSegRange.SimpleDelete(c, "network_segment_range", "network segment range", "network segment ranges")
-}
-
-func segRangeList(c *app.Ctx) (any, error) {
-	a := c.Args
-	if err := checkSegRangeExt(c, "s list"); err != nil {
-		return nil, err
-	}
-	data, err := resSegRange.ListObjs(c, nil)
-	if err != nil {
-		return nil, err
-	}
-	long := a.Bool("long") || a.Bool("available") || a.Bool("unavailable") || a.Bool("used") || a.Bool("unused")
-	cols := resSegRange.Cols("ID", "id", "Name", "name", "Default", "default", "Shared", "shared", "Project ID", "project_id", "Network Type", "network_type",
-		"Physical Network", "physical_network", "Minimum ID", "minimum", "Maximum ID", "maximum")
-	if long {
-		cols = append(cols, resSegRange.Cols("Used", "used", "Available", "available")...)
-	}
-	var rows []M
-	for _, d := range data {
-		emptyAvail := !app.Truthy(d["available"])
-		emptyUsed := !app.Truthy(d["used"])
-		if (a.Bool("available") && emptyAvail) || (a.Bool("unavailable") && !emptyAvail) || (a.Bool("used") && emptyUsed) || (a.Bool("unused") && !emptyUsed) {
-			continue
-		}
-		if long {
-			segRangeExtra(d)
-		}
-		rows = append(rows, d)
-	}
-	return List(rows, cols), nil
-}
-
-func segRangeSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	if err := checkSegRangeExt(c, " set"); err != nil {
-		return nil, err
-	}
-	if (a.Truthy("minimum") && !a.Truthy("maximum")) || (a.Truthy("maximum") && !a.Truthy("minimum")) {
-		return nil, app.Errorf("--minimum and --maximum are both required")
-	}
-	o, err := resSegRange.Find(c, a.Str("network_segment_range"))
-	if err != nil {
-		return nil, err
-	}
-	attrs := M{}
-	setIfTruthy(c, attrs, "name", "name")
-	setIfTruthy(c, attrs, "minimum", "minimum")
-	setIfTruthy(c, attrs, "maximum", "maximum")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	_, err = resSegRange.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
-}
-
-func segRangeShow(c *app.Ctx) (any, error) {
-	if err := checkSegRangeExt(c, " show"); err != nil {
-		return nil, err
-	}
-	o, err := resSegRange.Find(c, c.Args.Str("network_segment_range"))
-	if err != nil {
-		return nil, err
-	}
-	return segRangeShowObj(o), nil
-}
-
-// ---------------- trunks ----------------
-
-func formatSubports(c *app.Ctx, subs []M) ([]any, error) {
-	out := []any{}
-	for _, s := range subs {
-		m := M{}
-		if app.Truthy(s["port"]) {
-			id, err := resPort.ID(c, app.Str(s["port"]))
-			if err != nil {
-				return nil, err
+func m3Subports(c *cli.Ctx) ([]any, error) {
+	var out []any
+	for _, spec := range c.List("subport") {
+		sp := M{}
+		for _, kv := range strings.Split(spec, ",") {
+			k, v, _ := strings.Cut(kv, "=")
+			switch k {
+			case "port":
+				id, err := c.FindID(resPort, v)
+				if err != nil {
+					return nil, err
+				}
+				sp["port_id"] = id
+			case "segmentation-type":
+				sp["segmentation_type"] = v
+			case "segmentation-id":
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					return nil, cli.Errorf("segmentation-id %q is not an integer", v)
+				}
+				sp["segmentation_id"] = n
+			default:
+				return nil, cli.Errorf("--subport: unknown key %q (expected port, segmentation-type, segmentation-id)", k)
 			}
-			m["port_id"] = id
 		}
-		if app.Truthy(s["segmentation-id"]) {
-			n, err := strconv.Atoi(app.Str(s["segmentation-id"]))
-			if err != nil {
-				return nil, app.Errorf("Segmentation-id '%s' is not an integer", app.Str(s["segmentation-id"]))
-			}
-			m["segmentation_id"] = n
+		if sp["port_id"] == nil {
+			return nil, cli.Errorf("--subport: port is required")
 		}
-		if app.Truthy(s["segmentation-type"]) {
-			m["segmentation_type"] = s["segmentation-type"]
-		}
-		out = append(out, m)
+		out = append(out, sp)
 	}
 	return out, nil
 }
 
-func trunkAttrs(c *app.Ctx) (M, error) {
-	a := c.Args
+func m3TrunkAttrs(c *cli.Ctx) M {
 	attrs := M{}
-	setIfNotNone(c, attrs, "name", "name")
-	setIfNotNone(c, attrs, "description", "description")
-	if a.Bool("enable") {
-		attrs["admin_state_up"] = true
-	}
-	if a.Bool("disable") {
-		attrs["admin_state_up"] = false
-	}
-	if a.IsSet("parent_port") {
-		id, err := resPort.ID(c, a.Str("parent_port"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["port_id"] = id
-	}
-	if a.IsSet("add_subports") {
-		s, err := formatSubports(c, a.DictList("add_subports"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["sub_ports"] = s
-	}
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["tenant_id"] = id
-	}
-	return attrs, nil
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "description", "description")
+	setBool(c, attrs, "enable", "disable", "admin_state_up")
+	return attrs
 }
 
-func trunkCreate(c *app.Ctx) (any, error) {
-	attrs, err := trunkAttrs(c)
+func m3TrunkCreate(c *cli.Ctx) error {
+	pid, err := c.FindID(resPort, c.Str("parent-port"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	o, err := resTrunk.Create(c, attrs)
+	subs, err := m3Subports(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return resTrunk.Show(o), nil
+	attrs := m3TrunkAttrs(c)
+	attrs["name"], attrs["port_id"] = c.Arg("name"), pid
+	if subs != nil {
+		attrs["sub_ports"] = subs
+	}
+	return qosCreate(c, resTrunk, attrs)
 }
 
-func trunkDelete(c *app.Ctx) (any, error) {
-	items := c.Args.List("trunk")
-	failed := 0
-	for _, t := range items {
-		o, err := resTrunk.Find(c, t)
-		if err == nil {
-			err = resTrunk.Delete(c, app.Str(o["id"]))
-		}
-		if err != nil {
-			failed++
-			c.Error("Failed to delete trunk with name or ID '%s': %s", t, err)
-		}
-	}
-	if failed > 0 {
-		return nil, app.Errorf("%d of %d trunks failed to delete.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func trunkList(c *app.Ctx) (any, error) {
-	data, err := resTrunk.ListObjs(c, nil)
+func m3TrunkSet(c *cli.Ctx) error {
+	subs, err := m3Subports(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	cols := resTrunk.Cols("ID", "id", "Name", "name", "Parent Port", "port_id", "Description", "description")
-	if c.Args.Bool("long") {
-		cols = append(cols, resTrunk.Cols("Status", "status", "State", "admin_state_up", "Created At", "created_at", "Updated At", "updated_at")...)
-	}
-	return List(data, cols), nil
-}
-
-func trunkSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resTrunk.Find(c, a.Str("trunk"))
+	id, err := c.FindID(resTrunk, c.Arg("trunk"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	id := app.Str(o["id"])
-	attrs, err := trunkAttrs(c)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := resTrunk.Update(c, id, attrs); err != nil {
-		return nil, app.Errorf("Failed to set trunk '%s': %s", a.Str("trunk"), err)
-	}
-	if a.Truthy("set_subports") {
-		s, err := formatSubports(c, a.DictList("set_subports"))
-		if err != nil {
-			return nil, err
-		}
-		if _, err := c.Put(svc, "/trunks/"+id+"/add_subports", M{"sub_ports": s}); err != nil {
-			return nil, app.Errorf("Failed to add subports to trunk '%s': %s", a.Str("trunk"), err)
+	if attrs := m3TrunkAttrs(c); len(attrs) > 0 {
+		if _, err := update(c, resTrunk, id, attrs); err != nil {
+			return err
 		}
 	}
-	return nil, nil
+	if subs != nil {
+		_, err = c.Put(svc, "/trunks/"+id+"/add_subports", M{"sub_ports": subs})
+	}
+	return err
 }
 
-func trunkShow(c *app.Ctx) (any, error) {
-	o, err := resTrunk.Find(c, c.Args.Str("trunk"))
-	if err != nil {
-		return nil, err
-	}
-	o, err = c.GetKey(svc, "/trunks/"+app.Str(o["id"]), "trunk", nil)
-	if err != nil {
-		return nil, err
-	}
-	return resTrunk.Show(o), nil
-}
-
-func trunkUnset(c *app.Ctx) (any, error) {
-	var subs []any
-	for _, s := range c.Args.List("unset_subports") {
-		id, err := resPort.ID(c, s)
-		if err != nil {
-			return nil, err
-		}
-		subs = append(subs, M{"port_id": id})
-	}
-	o, err := resTrunk.Find(c, c.Args.Str("trunk"))
-	if err != nil {
-		return nil, err
-	}
-	if subs == nil {
-		subs = []any{}
-	}
-	_, err = c.Put(svc, "/trunks/"+app.Str(o["id"])+"/remove_subports", M{"sub_ports": subs})
-	return nil, err
-}
-
-func subportList(c *app.Ctx) (any, error) {
-	o, err := resTrunk.Find(c, c.Args.Str("trunk"))
-	if err != nil {
-		return nil, err
-	}
-	r, err := c.Get(svc, "/trunks/"+app.Str(o["id"])+"/get_subports", nil)
-	if err != nil {
-		return nil, err
-	}
-	return app.MakeList(app.ToMaps(r["sub_ports"]), []app.Col{{Header: "Port", Key: "port_id"}, {Header: "Segmentation Type", Key: "segmentation_type"}, {Header: "Segmentation ID", Key: "segmentation_id"}}), nil
-}
-
-// ---------------- subnet pools ----------------
-
-func subnetPoolAttrs(c *app.Ctx) (M, error) {
-	a := c.Args
+func m3PoolAttrs(c *cli.Ctx) (M, error) {
 	attrs := M{}
-	setIfNotNone(c, attrs, "name", "name")
-	if a.IsSet("prefixes") {
-		attrs["prefixes"] = append([]any{}, app.Slice(a.Raw("prefixes"))...)
-	}
-	setIfNotNone(c, attrs, "default_prefix_length", "default_prefixlen")
-	setIfNotNone(c, attrs, "min_prefix_length", "min_prefixlen")
-	setIfNotNone(c, attrs, "max_prefix_length", "max_prefixlen")
-	if a.IsSet("address_scope") {
-		id, err := resAddrScope.ID(c, a.Str("address_scope"))
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "description", "description")
+	setInt(c, attrs, "default-prefix-length", "default_prefixlen")
+	setInt(c, attrs, "min-prefix-length", "min_prefixlen")
+	setInt(c, attrs, "max-prefix-length", "max_prefixlen")
+	setInt(c, attrs, "default-quota", "default_quota")
+	setBool(c, attrs, "default", "no-default", "is_default")
+	setBool(c, attrs, "share", "no-share", "shared")
+	if v := c.Str("address-scope"); v != "" {
+		id, err := c.FindID(resAddrScope, v)
 		if err != nil {
 			return nil, err
 		}
 		attrs["address_scope_id"] = id
 	}
-	if a.Bool("no_address_scope") {
+	if c.Bool("no-address-scope") {
 		attrs["address_scope_id"] = nil
-	}
-	if a.Bool("default") {
-		attrs["is_default"] = true
-	}
-	if a.Bool("no_default") {
-		attrs["is_default"] = false
-	}
-	boolPair(c, attrs, "share", "no_share", "shared")
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["project_id"] = id
-	}
-	setIfNotNone(c, attrs, "description", "description")
-	if a.IsSet("default_quota") {
-		n, err := strconv.Atoi(a.Str("default_quota"))
-		if err != nil {
-			return nil, app.Errorf("invalid literal for int() with base 10: '%s'", a.Str("default_quota"))
-		}
-		attrs["default_quota"] = n
 	}
 	return attrs, nil
 }
 
-func subnetPoolCreate(c *app.Ctx) (any, error) {
-	attrs, err := subnetPoolAttrs(c)
+func m3PoolCreate(c *cli.Ctx) error {
+	attrs, err := m3PoolAttrs(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if _, ok := attrs["prefixes"]; !ok {
-		attrs["prefixes"] = []any{}
+	attrs["name"], attrs["prefixes"] = c.Arg("name"), c.List("pool-prefix")
+	if c.Has("project") {
+		if attrs["project_id"], err = c.ProjectFlag("project"); err != nil {
+			return err
+		}
 	}
-	ep, err := extraProps(c, false)
+	o, err := create(c, resSubnetPool, attrs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	merge(attrs, ep)
-	o, err := resSubnetPool.Create(c, attrs)
-	if err != nil {
-		return nil, err
+	if tags := c.List("tag"); len(tags) > 0 {
+		if err := applyTags(c, "/subnetpools/"+cli.S(o["id"]), o, false); err != nil {
+			return err
+		}
+		tags = slices.Clone(tags)
+		slices.Sort(tags)
+		o["tags"] = slices.Compact(tags)
 	}
-	if err := updateTagsForSet(c, "/subnetpools/"+app.Str(o["id"]), o); err != nil {
-		return nil, err
-	}
-	return resSubnetPool.Show(o), nil
+	return c.PrintObj(o)
 }
 
-func subnetPoolList(c *app.Ctx) (any, error) {
-	a := c.Args
+func m3PoolList(c *cli.Ctx) error {
 	q := url.Values{}
-	if a.Bool("share") {
-		q.Set("shared", "True")
-	} else if a.Bool("no_share") {
-		q.Set("shared", "False")
+	boolQuery(c, q, "share", "no-share", "shared")
+	boolQuery(c, q, "default", "no-default", "is_default")
+	if v := c.Str("name"); v != "" {
+		q.Set("name", v)
 	}
-	if a.Bool("default") {
-		q.Set("is_default", "True")
-	} else if a.Bool("no_default") {
-		q.Set("is_default", "False")
-	}
-	if a.Truthy("project") {
-		id, err := projectID(c)
+	if v := c.Str("address-scope"); v != "" {
+		id, err := c.FindID(resAddrScope, v)
 		if err != nil {
-			return nil, err
-		}
-		q.Set("project_id", id)
-	}
-	if a.IsSet("name") {
-		q.Set("name", a.Str("name"))
-	}
-	if a.Truthy("address_scope") {
-		id, err := resAddrScope.ID(c, a.Str("address_scope"))
-		if err != nil {
-			return nil, err
+			return err
 		}
 		q.Set("address_scope_id", id)
 	}
 	tagFilters(c, q)
-	data, err := resSubnetPool.ListObjs(c, q)
-	if err != nil {
-		return nil, err
+	cols := cli.Cols("ID", "id", "Name", "name", "Prefixes", "prefixes")
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Default Prefix Length", "default_prefixlen", "Address Scope", "address_scope_id",
+			"Default Subnet Pool", "is_default", "Shared", "shared", "Tags", "tags")...)
 	}
-	cols := resSubnetPool.Cols("ID", "id", "Name", "name", "Prefixes", "prefixes")
-	if a.Bool("long") {
-		cols = append(cols, resSubnetPool.Cols("Default Prefix Length", "default_prefix_length", "Address Scope", "address_scope_id", "Default Subnet Pool", "is_default", "Shared", "is_shared", "Tags", "tags")...)
-	}
-	return List(data, cols), nil
+	return qosList(c, resSubnetPool, q, cols)
 }
 
-func subnetPoolSet(c *app.Ctx) (any, error) {
-	o, err := resSubnetPool.Find(c, c.Args.Str("subnet_pool"))
+func m3PoolSet(c *cli.Ctx) error {
+	attrs, err := m3PoolAttrs(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	attrs, err := subnetPoolAttrs(c)
-	if err != nil {
-		return nil, err
+	tags := c.Has("tag") || c.Has("no-tag")
+	var o M
+	if c.Has("pool-prefix") || tags {
+		o, err = c.Find(resSubnetPool, c.Arg("subnet_pool"))
+	} else if len(attrs) > 0 {
+		var id string
+		id, err = c.FindID(resSubnetPool, c.Arg("subnet_pool"))
+		o = M{"id": id}
 	}
-	if p, ok := attrs["prefixes"]; ok {
-		attrs["prefixes"] = append(app.Slice(p), app.Slice(o["prefixes"])...)
+	if err != nil || o == nil {
+		return err
 	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
+	id := cli.S(o["id"])
+	if p := c.List("pool-prefix"); p != nil {
+		prefixes, _ := o["prefixes"].([]any)
+		prefixes = slices.Clone(prefixes)
+		for _, x := range p {
+			prefixes = append(prefixes, x)
+		}
+		attrs["prefixes"] = prefixes
 	}
-	merge(attrs, ep)
 	if len(attrs) > 0 {
-		if _, err := resSubnetPool.Update(c, app.Str(o["id"]), attrs); err != nil {
-			return nil, err
+		if _, err := update(c, resSubnetPool, id, attrs); err != nil {
+			return err
 		}
 	}
-	return nil, updateTagsForSet(c, "/subnetpools/"+app.Str(o["id"]), o)
+	if tags {
+		return applyTags(c, "/subnetpools/"+id, o, false)
+	}
+	return nil
 }

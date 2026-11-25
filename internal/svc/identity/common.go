@@ -1,253 +1,310 @@
-// Package identity implements the Identity v3 commands.
 package identity
 
 import (
+	"encoding/json"
 	"net/url"
+	"os"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
-type M = app.M
+type M = cli.M
 
 const svc = "identity"
 
-func finder(path, key, list, res string) app.Finder {
-	return app.Finder{Svc: svc, Path: path, Key: key, ListKey: list, Resource: res, NameFilter: "name"}
+func res(path, key, plural, name string) cli.Res {
+	return cli.Res{Svc: svc, Path: path, Key: key, ListKey: plural, Name: name}
 }
 
 var (
-	fDomain     = finder("/domains", "domain", "domains", "Domain")
-	fProject    = finder("/projects", "project", "projects", "Project")
-	fUser       = finder("/users", "user", "users", "User")
-	fGroup      = finder("/groups", "group", "groups", "Group")
-	fRole       = finder("/roles", "role", "roles", "Role")
-	fRegion     = finder("/regions", "region", "regions", "Region")
-	fService    = finder("/services", "service", "services", "Service")
-	fEndpoint   = finder("/endpoints", "endpoint", "endpoints", "Endpoint")
-	fCredential = finder("/credentials", "credential", "credentials", "Credential")
-	fPolicy     = finder("/policies", "policy", "policies", "Policy")
-	fIdP        = finder("/OS-FEDERATION/identity_providers", "identity_provider", "identity_providers", "IdentityProvider")
-	fMapping    = finder("/OS-FEDERATION/mappings", "mapping", "mappings", "Mapping")
-	fSP         = finder("/OS-FEDERATION/service_providers", "service_provider", "service_providers", "ServiceProvider")
-	fEPGroup    = finder("/OS-EP-FILTER/endpoint_groups", "endpoint_group", "endpoint_groups", "EndpointGroup")
-	fTrust      = finder("/OS-TRUST/trusts", "trust", "trusts", "Trust")
-	fConsumer   = finder("/OS-OAUTH1/consumers", "consumer", "consumers", "Consumer")
+	resDomain     = cli.ResDomain
+	resProject    = cli.ResProject
+	resUser       = cli.ResUser
+	resGroup      = res("/groups", "group", "groups", "group")
+	resRole       = res("/roles", "role", "roles", "role")
+	resService    = res("/services", "service", "services", "service")
+	resEndpoint   = res("/endpoints", "endpoint", "endpoints", "endpoint")
+	resRegion     = res("/regions", "region", "regions", "region")
+	resPolicy     = res("/policies", "policy", "policies", "policy")
+	resCredential = res("/credentials", "credential", "credentials", "credential")
+	resLimit      = res("/limits", "limit", "limits", "limit")
+	resEPGroup    = res("/OS-EP-FILTER/endpoint_groups", "endpoint_group", "endpoint_groups", "endpoint group")
 )
 
-func withDomain(f app.Finder, domainID string) app.Finder {
-	if domainID != "" {
-		f.Query = url.Values{"domain_id": {domainID}}
+func inDomain(c *cli.Ctx, r cli.Res, domain string) (cli.Res, error) {
+	if domain == "" {
+		return r, nil
 	}
-	return f
-}
-
-// sdkFind mimics identity_client.find_xxx(name_or_id, ignore_missing=False, domain_id=...)
-func sdkFind(c *app.Ctx, f app.Finder, nameOrID, domainID string) (M, error) {
-	return c.Find(withDomain(f, domainID), nameOrID)
-}
-
-func isForbidden(err error) bool {
-	he, ok := err.(*cloud.HTTPError)
-	return ok && he.Status == 403
-}
-
-// sdkID mimics common._find_sdk_id.
-func sdkID(c *app.Ctx, f app.Finder, nameOrID, domainID string, validate bool) (string, error) {
-	m, err := sdkFind(c, f, nameOrID, domainID)
+	did, err := c.DomainID(domain)
 	if err != nil {
-		if isForbidden(err) {
-			return nameOrID, nil
-		}
-		if _, ok := err.(*app.CommandError); ok && !validate {
-			return nameOrID, nil
-		}
-		return "", err
+		return r, err
 	}
-	return app.Str(m["id"]), nil
+	r.Query = url.Values{"domain_id": {did}}
+	return r, nil
 }
 
-// oscFind mimics osc_lib utils.find_resource with keystoneclient managers.
-func oscFind(c *app.Ctx, f app.Finder, nameOrID, domainID string) (M, error) {
-	f.OSCStyle = true
-	f.Resource = map[string]string{"Domain": "domain", "Project": "project", "User": "user", "Group": "group", "Role": "role"}[f.Resource] + ""
-	if f.Resource == "" {
-		f.Resource = "resource"
+func findIn(c *cli.Ctx, r cli.Res, ref, domain string) (M, error) {
+	r, err := inDomain(c, r, domain)
+	if err != nil {
+		return nil, err
 	}
-	return c.Find(withDomain(f, domainID), nameOrID)
+	return c.Find(r, ref)
 }
 
-// identityResource mimics common._find_identity_resource (stub on 403).
-func identityResource(c *app.Ctx, f app.Finder, nameOrID, domainID string) (M, error) {
-	m, err := oscFind(c, f, nameOrID, domainID)
-	if err != nil && isForbidden(err) {
-		return M{"id": nameOrID, "name": nameOrID}, nil
+func idIn(c *cli.Ctx, r cli.Res, ref, domain string) (string, error) {
+	if cli.IsID(ref) {
+		return ref, nil
 	}
-	return m, err
-}
-
-// findDomainOSC is common.find_domain.
-func findDomainOSC(c *app.Ctx, nameOrID string) (M, error) {
-	return identityResource(c, fDomain, nameOrID, "")
-}
-
-func domainIDOSC(c *app.Ctx, nameOrID string) (string, error) {
-	if nameOrID == "" {
-		return "", nil
-	}
-	d, err := findDomainOSC(c, nameOrID)
+	r, err := inDomain(c, r, domain)
 	if err != nil {
 		return "", err
 	}
-	return app.Str(d["id"]), nil
+	return c.FindID(r, ref)
 }
 
-// findProjectOSC is common.find_project(client, name, domain).
-func findProjectOSC(c *app.Ctx, nameOrID, domain string) (M, error) {
-	did, err := domainIDOSC(c, domain)
+func session(c *cli.Ctx) *cloud.Session {
+	s, _ := c.Session()
+	return s
+}
+
+func own(ref, domain, id, name, did, dname string) bool {
+	return id != "" && (ref == id || ref == name) && (domain == "" || domain == did || domain == dname)
+}
+
+func ownProject(c *cli.Ctx, ref, domain string) bool {
+	s := session(c)
+	if s == nil {
+		return false
+	}
+	did, dname := s.ProjectDomain()
+	return own(ref, domain, s.ProjectID(), s.ProjectName(), did, dname)
+}
+
+func ownUser(c *cli.Ctx, ref, domain string) bool {
+	s := session(c)
+	if s == nil {
+		return false
+	}
+	did, dname := s.UserDomain()
+	return own(ref, domain, s.UserID(), s.UserName(), did, dname)
+}
+
+func ownDomain(c *cli.Ctx, ref string) string {
+	s := session(c)
+	if s == nil {
+		return ""
+	}
+	for _, d := range [][2]string{pair(s.ProjectDomain()), pair(s.UserDomain())} {
+		if d[0] != "" && (ref == d[0] || ref == d[1]) {
+			return d[0]
+		}
+	}
+	return ""
+}
+
+func pair(a, b string) [2]string { return [2]string{a, b} }
+
+func findDomain(c *cli.Ctx, ref string) (M, error) {
+	if id := ownDomain(c, ref); id != "" {
+		return c.GetRes(resDomain, id)
+	}
+	return c.Find(resDomain, ref)
+}
+
+func findProject(c *cli.Ctx, ref, domain string) (M, error) {
+	if !cli.IsID(ref) && !ownProject(c, ref, domain) {
+		o, err := findIn(c, resProject, ref, domain)
+		if !cloud.IsStatus(err, 403) {
+			return o, err
+		}
+	}
+	id, err := c.ProjectID(ref, domain)
 	if err != nil {
 		return nil, err
 	}
-	return identityResource(c, fProject, nameOrID, did)
+	return c.GetRes(resProject, id)
 }
 
-func findUserOSC(c *app.Ctx, nameOrID, domain string) (M, error) {
-	did, err := domainIDOSC(c, domain)
+func findUser(c *cli.Ctx, ref, domain string) (M, error) {
+	if cli.IsID(ref) || ownUser(c, ref, domain) {
+		id, err := c.UserID(ref, domain)
+		if err != nil {
+			return nil, err
+		}
+		return c.GetRes(resUser, id)
+	}
+	return findIn(c, resUser, ref, domain)
+}
+
+// findService matches an ID, then a name, then a type.
+func findService(c *cli.Ctx, ref string) (M, error) {
+	if cli.IsID(ref) {
+		return c.Find(resService, ref)
+	}
+	for _, key := range []string{"name", "type"} {
+		items, err := c.GetAll(svc, "/services", "services", url.Values{key: {ref}})
+		if err != nil {
+			return nil, err
+		}
+		switch len(items) {
+		case 0:
+			continue
+		case 1:
+			return items[0], nil
+		}
+		return nil, cli.Errorf("several services match %q, use an ID", ref)
+	}
+	return nil, &cli.NotFoundError{What: "service", Ref: ref}
+}
+
+func serviceID(c *cli.Ctx, ref string) (string, error) {
+	if cli.IsID(ref) {
+		return ref, nil
+	}
+	s, err := findService(c, ref)
+	if err != nil {
+		return "", err
+	}
+	return cli.S(s["id"]), nil
+}
+
+func printObj(c *cli.Ctx, o M) error {
+	delete(o, "links")
+	return c.PrintObj(o)
+}
+
+func show(r cli.Res, arg string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error {
+		o, err := c.Find(r, c.Arg(arg))
+		if err != nil {
+			return err
+		}
+		return printObj(c, o)
+	}
+}
+
+func get(r cli.Res, arg string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error {
+		o, err := c.GetRes(r, c.Arg(arg))
+		if cloud.IsNotFound(err) {
+			return &cli.NotFoundError{What: r.Name, Ref: c.Arg(arg)}
+		}
+		if err != nil {
+			return err
+		}
+		return printObj(c, o)
+	}
+}
+
+func del(r cli.Res, arg string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error { return c.DeleteAll(r, c.Args(arg)) }
+}
+
+func delIn(r cli.Res, arg, domainFlag string, resolve func(c *cli.Ctx, ref, domain string) (string, error)) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error {
+		return c.Each(c.Args(arg), r.Name, func(ref string) error {
+			id, err := resolve(c, ref, c.Str(domainFlag))
+			if err != nil {
+				return err
+			}
+			err = c.Delete(svc, r.Path+"/"+url.PathEscape(id))
+			if cloud.IsNotFound(err) {
+				return &cli.NotFoundError{What: r.Name, Ref: ref}
+			}
+			return err
+		})
+	}
+}
+
+func create(c *cli.Ctx, r cli.Res, attrs M) (M, error) {
+	m, err := c.Post(svc, r.Path, M{r.Key: attrs})
 	if err != nil {
 		return nil, err
 	}
-	return identityResource(c, fUser, nameOrID, did)
+	return cli.Sub(m, r.Key), nil
 }
 
-func findGroupOSC(c *app.Ctx, nameOrID, domain string) (M, error) {
-	did, err := domainIDOSC(c, domain)
+func patch(c *cli.Ctx, r cli.Res, id string, attrs M) (M, error) {
+	m, err := c.Patch(svc, r.Path+"/"+url.PathEscape(id), M{r.Key: attrs})
 	if err != nil {
 		return nil, err
 	}
-	return identityResource(c, fGroup, nameOrID, did)
+	return cli.Sub(m, r.Key), nil
 }
 
-// domainIDSDK is common.find_domain_id_sdk
-func domainIDSDK(c *app.Ctx, nameOrID string, validate bool) (string, error) {
-	return sdkID(c, fDomain, nameOrID, "", validate)
-}
-
-func userIDSDK(c *app.Ctx, nameOrID, domain string, validate bool) (string, error) {
-	did := ""
-	if domain != "" {
-		var err error
-		if did, err = domainIDSDK(c, domain, validate); err != nil {
-			return "", err
-		}
+func orShow(c *cli.Ctx, err error, find func() (M, error)) (M, error) {
+	if !c.Bool("or-show") || !cloud.IsStatus(err, 409) {
+		return nil, err
 	}
-	return sdkID(c, fUser, nameOrID, did, validate)
+	return find()
 }
 
-func groupIDSDK(c *app.Ctx, nameOrID, domain string, validate bool) (string, error) {
-	did := ""
-	if domain != "" {
-		var err error
-		if did, err = domainIDSDK(c, domain, validate); err != nil {
-			return "", err
-		}
+func setStr(c *cli.Ctx, attrs M, flag, key string) {
+	if c.Has(flag) {
+		attrs[key] = c.Str(flag)
 	}
-	return sdkID(c, fGroup, nameOrID, did, validate)
 }
 
-func projectIDSDK(c *app.Ctx, nameOrID, domain string, validate bool) (string, error) {
-	did := ""
-	if domain != "" {
-		var err error
-		if did, err = domainIDSDK(c, domain, validate); err != nil {
-			return "", err
-		}
+func setBool(c *cli.Ctx, attrs M, on, off, key string) {
+	if c.Bool(on) {
+		attrs[key] = true
+	} else if c.Bool(off) {
+		attrs[key] = false
 	}
-	return sdkID(c, fProject, nameOrID, did, validate)
 }
 
-// tokenResource mimics common._get_token_resource.
-func tokenResource(c *app.Ctx, resource, name, domain string) string {
-	s := c.S()
-	r, err := s.Do(cloud.Req{Method: "GET", URL: c.Endpoint(svc) + "/auth/tokens", Headers: map[string]string{"X-Subject-Token": s.Token}})
+func setImmutable(c *cli.Ctx, attrs M) {
+	o := M{}
+	setBool(c, o, "immutable", "no-immutable", "immutable")
+	if len(o) > 0 {
+		attrs["options"] = o
+	}
+}
+
+func setQuery(c *cli.Ctx, q url.Values, flag, key string) {
+	if v := c.Str(flag); v != "" {
+		q.Set(key, v)
+	}
+}
+
+func enabledQuery(c *cli.Ctx, q url.Values) {
+	if c.Bool("enabled") {
+		q.Set("enabled", "true")
+	} else if c.Bool("disabled") {
+		q.Set("enabled", "false")
+	}
+}
+
+func readJSON(s string) (any, error) {
+	var v any
+	if json.Unmarshal([]byte(s), &v) == nil {
+		return v, nil
+	}
+	data, err := cli.ReadFile(s)
 	if err != nil {
-		return name
-	}
-	body, err := r.JSON()
-	if err != nil {
-		return name
-	}
-	tb, _ := body["token"].(M)
-	if tb == nil {
-		return name
-	}
-	obj, ok := tb[resource].(M)
-	if resource == "domain" {
-		p, _ := tb["project"].(M)
-		obj, ok = p["domain"].(M)
-	}
-	if !ok {
-		return name
-	}
-	if domain != "" {
-		d, _ := obj["domain"].(M)
-		if app.Str(d["id"]) != domain && app.Str(d["name"]) != domain {
-			return name
+		if os.IsNotExist(err) {
+			return nil, cli.Errorf("%q is neither valid JSON nor a readable file", s)
 		}
+		return nil, err
 	}
-	if app.Str(obj["name"]) == name {
-		return app.Str(obj["id"])
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, cli.Errorf("%s: %v", s, err)
 	}
-	return name
+	return v, nil
 }
 
-// showKS renders a keystoneclient resource: sorted keys without links.
-func showKS(o M) any {
-	return app.MakeShow(o, app.Show{Hide: []string{"links"}})
-}
-
-// cols renders fixed columns (SDK get_item_properties).
-func cols(o M, names []string, keys []string) any {
-	kv := []any{}
-	for i, n := range names {
-		kv = append(kv, n, o[keys[i]])
-	}
-	return app.ShowPairs(kv...)
-}
-
-func tagArgs(c *app.Ctx, q url.Values) {
-	for dest, key := range map[string]string{"tags": "tags", "tags_any": "tags-any", "not_tags": "not-tags", "not_tags_any": "not-tags-any"} {
-		if l := c.Args.List(dest); len(l) > 0 {
-			q.Set(key, join(l, ","))
-		}
+func immutableFlags() []cli.Flag {
+	return []cli.Flag{
+		cli.Bool("immutable", "Make the resource immutable (it cannot be deleted or modified except to remove the immutable flag)"),
+		cli.Bool("no-immutable", "Make the resource mutable (default)"),
 	}
 }
 
-func join(l []string, sep string) string {
-	out := ""
-	for i, s := range l {
-		if i > 0 {
-			out += sep
-		}
-		out += s
+func join(s ...[]cli.Flag) []cli.Flag {
+	var out []cli.Flag
+	for _, x := range s {
+		out = append(out, x...)
 	}
 	return out
-}
-
-func multi(c *app.Ctx, items []string, what string, fn func(string) error) error {
-	return c.MultiDelete(items, what, fn)
-}
-
-func isConflict(err error) bool {
-	he, ok := err.(*cloud.HTTPError)
-	return ok && he.Status == 409
-}
-
-// dropNil mimics keystoneclient's _filter_kwargs (None values are not sent).
-func dropNil(m M) M {
-	for k, v := range m {
-		if v == nil {
-			delete(m, k)
-		}
-	}
-	return m
 }

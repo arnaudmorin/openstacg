@@ -1,350 +1,177 @@
-// Package network implements the Network v2 (Neutron) commands.
+// Package network implements the Networking API v2.0 commands
+// (https://docs.openstack.org/api-ref/network/v2/).
 package network
 
 import (
 	"net/url"
-	"sort"
-	"strconv"
-	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
-type M = app.M
+type M = cli.M
 
 const svc = "network"
 
-// Res describes a Neutron resource handled through openstacksdk in OSC.
-type Res struct {
-	SDK       string // e.g. "network.Network"
-	Path      string // e.g. "/networks"
-	Key       string // singular key
-	ListKey   string
-	Resource  string // SDK class name for errors
-	ColumnMap map[string]string
-	Hidden    []string
-	Fmt       map[string]func(any) any
-	NoName    bool // resource has no name filter
+func res(path, key, plural, name string) cli.Res {
+	return cli.Res{Svc: svc, Path: path, Key: key, ListKey: plural, Name: name}
 }
-
-func (r Res) finder() app.Finder {
-	f := app.Finder{Svc: svc, Path: r.Path, Key: r.Key, ListKey: r.ListKey, Resource: r.Resource, NameFilter: "name"}
-	if r.NoName {
-		f.NameFilter = ""
-		f.NoNameFilter = true
-	}
-	return f
-}
-
-// Find returns the raw API object.
-func (r Res) Find(c *app.Ctx, name string) (M, error) { return c.Find(r.finder(), name) }
-
-// FindQ finds with extra list query parameters.
-func (r Res) FindQ(c *app.Ctx, name string, q url.Values) (M, error) {
-	f := r.finder()
-	f.Query = q
-	return c.Find(f, name)
-}
-
-func (r Res) ID(c *app.Ctx, name string) (string, error) {
-	o, err := r.Find(c, name)
-	if err != nil {
-		return "", err
-	}
-	return app.Str(o["id"]), nil
-}
-
-// Show renders an object (raw API) like get_osc_show_columns_for_sdk_resource.
-func (r Res) Show(raw M) any {
-	return app.SDKShow(app.SDK(r.SDK, raw), r.ColumnMap, r.Hidden, r.Fmt)
-}
-
-func (r Res) Create(c *app.Ctx, attrs M) (M, error) {
-	return c.PostKey(svc, r.Path, r.Key, M{r.Key: attrs})
-}
-
-func (r Res) Update(c *app.Ctx, id string, attrs M) (M, error) {
-	return c.PutKey(svc, r.Path+"/"+id, r.Key, M{r.Key: attrs})
-}
-
-func (r Res) Delete(c *app.Ctx, id string) error {
-	return c.Delete(svc, r.Path+"/"+id)
-}
-
-// ListObjs lists objects converted to SDK attribute dicts.
-func (r Res) ListObjs(c *app.Ctx, q url.Values) ([]M, error) {
-	data, err := c.List(svc, r.Path, r.ListKey, q)
-	if err != nil {
-		return nil, err
-	}
-	return app.SDKList(r.SDK, data), nil
-}
-
-// Cols builds list columns from header/attr pairs with the resource formatters.
-func (r Res) Cols(pairs ...string) []app.Col {
-	var cols []app.Col
-	for i := 0; i+1 < len(pairs); i += 2 {
-		k := pairs[i+1]
-		cols = append(cols, app.Col{Header: pairs[i], Key: k, Fmt: r.Fmt[k]})
-	}
-	return cols
-}
-
-// List renders a list of SDK dicts.
-func List(data []M, cols []app.Col) any {
-	if data == nil {
-		data = []M{}
-	}
-	return app.MakeListNone(data, cols)
-}
-
-// DeleteLoop mimics the common delete loop.
-func DeleteLoop(c *app.Ctx, items []string, what, plural string, fn func(string) error) error {
-	failed := 0
-	for _, i := range items {
-		if err := fn(i); err != nil {
-			failed++
-			c.Error("Failed to delete %s with name or ID '%s': %s", what, i, err)
-		}
-	}
-	if failed > 0 {
-		return app.Errorf("%d of %d %s failed to delete.", failed, len(items), plural)
-	}
-	return nil
-}
-
-// SimpleDelete finds then deletes each item.
-func (r Res) SimpleDelete(c *app.Ctx, dest, what, plural string) (any, error) {
-	return nil, DeleteLoop(c, c.Args.List(dest), what, plural, func(n string) error {
-		id, err := r.ID(c, n)
-		if err != nil {
-			return err
-		}
-		return r.Delete(c, id)
-	})
-}
-
-// ---------------- common option helpers ----------------
 
 var (
-	fmtAdmin = func(v any) any {
-		return output.FuncColumn{V: v, H: func(v any) string {
-			if app.Truthy(v) {
-				return "UP"
-			}
-			return "DOWN"
-		}}
-	}
+	resNetwork    = res("/networks", "network", "networks", "network")
+	resSubnet     = res("/subnets", "subnet", "subnets", "subnet")
+	resPort       = res("/ports", "port", "ports", "port")
+	resRouter     = res("/routers", "router", "routers", "router")
+	resSecGroup   = res("/security-groups", "security_group", "security_groups", "security group")
+	resSGRule     = res("/security-group-rules", "security_group_rule", "security_group_rules", "security group rule")
+	resFloatingIP = cli.Res{Svc: svc, Path: "/floatingips", Key: "floatingip", ListKey: "floatingips", Name: "floating IP", NameKey: "floating_ip_address"}
+	resSegment    = res("/segments", "segment", "segments", "network segment")
+	resSubnetPool = res("/subnetpools", "subnetpool", "subnetpools", "subnet pool")
+	resAddrScope  = res("/address-scopes", "address_scope", "address_scopes", "address scope")
+	resAddrGroup  = res("/address-groups", "address_group", "address_groups", "address group")
+	resQoSPolicy  = res("/qos/policies", "policy", "policies", "QoS policy")
 )
 
-// projectID mimics identity_common.find_project(...).id.
-func projectID(c *app.Ctx) (string, error) {
-	return findProjectID(c, c.Args.Str("project"), c.Args.Str("project_domain"))
+var projectFlags = []cli.Flag{
+	cli.Str("project", "Owner's project (name or ID)"),
+	cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
 }
 
-func findProjectID(c *app.Ctx, name, domain string) (string, error) {
-	q := url.Values{}
-	if domain != "" {
-		d, err := c.Find(app.Finder{Svc: "identity", Path: "/domains", Key: "domain", ListKey: "domains", Resource: "domain", OSCStyle: true, NameFilter: "name"}, domain)
-		if err != nil {
-			return "", err
-		}
-		q.Set("domain_id", app.Str(d["id"]))
+func tagSetFlags(what string) []cli.Flag {
+	return []cli.Flag{
+		cli.List("tag", "Tag to add to the "+what),
+		cli.Bool("no-tag", "Remove all tags (with --tag: replace them)"),
 	}
-	p, err := c.Find(app.Finder{Svc: "identity", Path: "/projects", Key: "project", ListKey: "projects", Resource: "project", OSCStyle: true, NameFilter: "name", Query: q}, name)
-	if err != nil {
-		if he, ok := err.(*cloud.HTTPError); ok && he.Status == 403 {
-			return name, nil
-		}
-		return "", err
-	}
-	return app.Str(p["id"]), nil
 }
 
-// extraProps mimics NeutronCommandWithExtraArgs._parse_extra_properties.
-func extraProps(c *app.Ctx, unset bool) (M, error) {
-	out := M{}
-	for _, p := range c.Args.DictList("extra_properties") {
-		name := app.Str(p["name"])
-		if unset {
-			out[name] = nil
-			continue
+func tagUnsetFlags(what string) []cli.Flag {
+	return []cli.Flag{
+		cli.List("tag", "Tag to remove from the "+what),
+		cli.Bool("all-tag", "Remove all tags"),
+	}
+}
+
+func tagFilterFlags(what string) []cli.Flag {
+	return []cli.Flag{
+		cli.Str("tags", "List "+what+"s having all these tags (comma-separated)"),
+		cli.Str("any-tags", "List "+what+"s having any of these tags (comma-separated)"),
+		cli.Str("not-tags", "Exclude "+what+"s having all these tags (comma-separated)"),
+		cli.Str("not-any-tags", "Exclude "+what+"s having any of these tags (comma-separated)"),
+	}
+}
+
+func tagFilters(c *cli.Ctx, q url.Values) {
+	for flag, param := range map[string]string{"tags": "tags", "any-tags": "tags-any", "not-tags": "not-tags", "not-any-tags": "not-tags-any"} {
+		if v := c.Str(flag); v != "" {
+			q.Set(param, v)
 		}
-		val := app.Str(p["value"])
-		switch t := app.Str(p["type"]); t {
-		case "", "str":
-			out[name] = val
-		case "bool":
-			out[name] = strings.ToLower(val) == "true"
-		case "int":
-			n, err := strconv.Atoi(val)
-			if err != nil {
-				return nil, app.Errorf("invalid literal for int() with base 10: '%s'", val)
+	}
+}
+
+func applyTags(c *cli.Ctx, path string, o M, unset bool) error {
+	cur, _ := o["tags"].([]any)
+	have := map[string]bool{}
+	for _, t := range cur {
+		have[cli.S(t)] = true
+	}
+	want := map[string]bool{}
+	switch {
+	case unset && c.Bool("all-tag"):
+	case unset:
+		for t := range have {
+			want[t] = true
+		}
+		for _, t := range c.List("tag") {
+			delete(want, t)
+		}
+	default:
+		if !c.Bool("no-tag") {
+			for t := range have {
+				want[t] = true
 			}
-			out[name] = n
-		case "list":
-			l := []any{}
-			if val != "" {
-				for _, x := range strings.Split(val, ";") {
-					l = append(l, x)
-				}
-			}
-			out[name] = l
-		case "dict":
-			d := M{}
-			if val != "" {
-				var kvs []string
-				for _, kv := range strings.Split(val, ";") {
-					if strings.Contains(kv, ":") {
-						kvs = append(kvs, kv)
-					} else if len(kvs) == 0 {
-						return nil, app.Errorf("missing value for key '%s'", kv)
-					} else {
-						kvs[len(kvs)-1] += ";" + kv
-					}
-				}
-				for _, kv := range kvs {
-					k, v, _ := strings.Cut(kv, ":")
-					d[k] = v
-				}
-			}
-			out[name] = d
-		default:
-			return nil, app.Errorf("Type %s of property %s is not supported", t, name)
+		}
+		for _, t := range c.List("tag") {
+			want[t] = true
 		}
 	}
-	return out, nil
-}
-
-func tagsOf(o M) []string {
-	var t []string
-	for _, x := range app.Slice(o["tags"]) {
-		t = append(t, app.Str(x))
+	if len(want) == len(have) {
+		same := true
+		for t := range want {
+			same = same && have[t]
+		}
+		if same {
+			return nil
+		}
 	}
-	return t
-}
-
-func setTags(c *app.Ctx, path string, tags []string, obj M) error {
-	sort.Strings(tags)
-	l := make([]any, len(tags))
-	for i, t := range tags {
-		l[i] = t
+	tags := make([]string, 0, len(want))
+	for t := range want {
+		tags = append(tags, t)
 	}
-	_, err := c.Request(svc, "PUT", path+"/tags", M{"tags": l}, nil, nil)
-	if err == nil && obj != nil {
-		obj["tags"] = l
-	}
+	_, err := c.Put(svc, path+"/tags", M{"tags": tags})
 	return err
 }
 
-func sameSet(a, b []string) bool {
-	m := map[string]bool{}
-	for _, x := range a {
-		m[x] = true
-	}
-	n := map[string]bool{}
-	for _, x := range b {
-		n[x] = true
-	}
-	if len(m) != len(n) {
-		return false
-	}
-	for k := range m {
-		if !n[k] {
-			return false
-		}
-	}
-	return true
-}
-
-// updateTagsForSet mimics osc_lib tags.update_tags_for_set.
-func updateTagsForSet(c *app.Ctx, path string, obj M) error {
-	cur := tagsOf(obj)
-	set := map[string]bool{}
-	if !c.Args.Bool("no_tag") {
-		for _, t := range cur {
-			set[t] = true
-		}
-	}
-	for _, t := range c.Args.List("tags") {
-		set[t] = true
-	}
-	var tags []string
-	for t := range set {
-		tags = append(tags, t)
-	}
-	if !sameSet(cur, tags) {
-		if tags == nil {
-			tags = []string{}
-		}
-		return setTags(c, path, tags, obj)
-	}
-	return nil
-}
-
-func updateTagsForUnset(c *app.Ctx, path string, obj M) error {
-	cur := tagsOf(obj)
-	set := map[string]bool{}
-	if !c.Args.Bool("all_tag") {
-		for _, t := range cur {
-			set[t] = true
-		}
-	}
-	for _, t := range c.Args.List("tags") {
-		delete(set, t)
-	}
-	var tags []string
-	for t := range set {
-		tags = append(tags, t)
-	}
-	if !sameSet(cur, tags) {
-		if tags == nil {
-			tags = []string{}
-		}
-		return setTags(c, path, tags, obj)
-	}
-	return nil
-}
-
-// tagFilters mimics osc_lib tags.get_tag_filtering_args (SDK query names).
-func tagFilters(c *app.Ctx, q url.Values) {
-	for _, x := range [][2]string{{"tags", "tags"}, {"any_tags", "tags-any"}, {"not_tags", "not-tags"}, {"not_any_tags", "not-tags-any"}} {
-		if l := c.Args.List(x[0]); len(l) > 0 {
-			q.Set(x[1], strings.Join(l, ","))
-		}
-	}
-}
-
-func boolPair(c *app.Ctx, attrs M, on, off, key string) {
-	if c.Args.Bool(on) {
+func setBool(c *cli.Ctx, attrs M, on, off, key string) {
+	if c.Bool(on) {
 		attrs[key] = true
-	}
-	if c.Args.Bool(off) {
+	} else if c.Bool(off) {
 		attrs[key] = false
 	}
 }
 
-func setIfNotNone(c *app.Ctx, attrs M, dest, key string) {
-	if c.Args.IsSet(dest) {
-		attrs[key] = c.Args.Raw(dest)
+func setStr(c *cli.Ctx, attrs M, flag, key string) {
+	if c.Has(flag) {
+		attrs[key] = c.Str(flag)
 	}
 }
 
-func setIfTruthy(c *app.Ctx, attrs M, dest, key string) {
-	if c.Args.Truthy(dest) {
-		attrs[key] = c.Args.Raw(dest)
+func setInt(c *cli.Ctx, attrs M, flag, key string) {
+	if c.Has(flag) {
+		attrs[key] = c.Int(flag)
 	}
 }
 
-func merge(dst, src M) M {
-	for k, v := range src {
-		dst[k] = v
+func boolQuery(c *cli.Ctx, q url.Values, on, off, key string) {
+	if c.Bool(on) {
+		q.Set(key, "true")
+	} else if c.Bool(off) {
+		q.Set(key, "false")
 	}
-	return dst
 }
 
-func init() {
-	_ = sort.Strings
+func create(c *cli.Ctx, r cli.Res, attrs M) (M, error) {
+	m, err := c.Post(svc, r.Path, M{r.Key: attrs})
+	if err != nil {
+		return nil, err
+	}
+	return cli.Sub(m, r.Key), nil
+}
+
+func update(c *cli.Ctx, r cli.Res, id string, attrs M) (M, error) {
+	m, err := c.Put(svc, r.Path+"/"+id, M{r.Key: attrs})
+	if err != nil {
+		return nil, err
+	}
+	return cli.Sub(m, r.Key), nil
+}
+
+func show(r cli.Res, arg string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error {
+		o, err := c.Find(r, c.Arg(arg))
+		if err != nil {
+			return err
+		}
+		return c.PrintObj(o)
+	}
+}
+
+func del(r cli.Res, arg string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error { return c.DeleteAll(r, c.Args(arg)) }
+}
+
+func join(s ...[]cli.Flag) []cli.Flag {
+	var out []cli.Flag
+	for _, x := range s {
+		out = append(out, x...)
+	}
+	return out
 }

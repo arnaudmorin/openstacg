@@ -2,11 +2,11 @@
 package all
 
 import (
-	_ "gopenstackclient/internal/svc/common"
-	_ "gopenstackclient/internal/svc/compute"
-	_ "gopenstackclient/internal/svc/identity"
-	_ "gopenstackclient/internal/svc/image"
-	_ "gopenstackclient/internal/svc/network"
-	_ "gopenstackclient/internal/svc/object"
-	_ "gopenstackclient/internal/svc/volume"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/common"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/compute"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/identity"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/image"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/network"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/volume"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/workflow"
 )

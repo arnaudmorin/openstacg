@@ -2,631 +2,400 @@ package network
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
-func sgRulesColumn(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		var rules []any
-		for _, r := range app.ToMaps(v) {
-			m := M{}
-			for k, x := range r {
-				if !app.Truthy(x) || k == "security_group_id" || k == "tenant_id" || k == "project_id" {
-					continue
-				}
-				m[k] = x
-			}
-			rules = append(rules, m)
-		}
-		return output.FormatListOfDicts(rules)
-	}}
-}
-
-var resSG = Res{SDK: "network.SecurityGroup", Path: "/security-groups", Key: "security_group", ListKey: "security_groups", Resource: "SecurityGroup",
-	ColumnMap: map[string]string{"security_group_rules": "rules"}, Hidden: []string{"location", "tenant_id"},
-	Fmt: map[string]func(any) any{"security_group_rules": sgRulesColumn}}
-
-var resSGRule = Res{SDK: "network.SecurityGroupRule", Path: "/security-group-rules", Key: "security_group_rule", ListKey: "security_group_rules", Resource: "SecurityGroupRule",
-	Hidden: []string{"location", "name", "tenant_id", "tags"}, NoName: true}
-
-var resDefSGRule = Res{SDK: "network.DefaultSecurityGroupRule", Path: "/default-security-group-rules", Key: "default_security_group_rule", ListKey: "default_security_group_rules",
-	Resource: "DefaultSecurityGroupRule", Hidden: []string{"location", "name", "revision_number"}, NoName: true}
-
-var resAddrGroup = Res{SDK: "network.AddressGroup", Path: "/address-groups", Key: "address_group", ListKey: "address_groups", Resource: "AddressGroup"}
-
-var resFIP = Res{SDK: "network.FloatingIP", Path: "/floatingips", Key: "floatingip", ListKey: "floatingips", Resource: "FloatingIP",
-	Hidden: []string{"location", "tenant_id"}, Fmt: map[string]func(any) any{"port_details": app.FDict}}
-
-func (r Res) findFIP(c *app.Ctx, name string) (M, error) {
-	f := r.finder()
-	f.NameKey = "floating_ip_address"
-	f.NameFilter = ""
-	f.NoNameFilter = true
-	return c.Find(f, name)
-}
+var sgDefRule = res("/default-security-group-rules", "default_security_group_rule", "default_security_group_rules", "default security group rule")
 
 func init() {
-	r := app.Register
-	r("security group create", sgCreate)
-	r("security group delete", func(c *app.Ctx) (any, error) { return resSG.SimpleDelete(c, "group", "group", "groups") })
-	r("security group list", sgList)
-	r("security group set", sgSet)
-	r("security group show", func(c *app.Ctx) (any, error) { return showRes(c, resSG, "group") })
-	r("security group unset", func(c *app.Ctx) (any, error) {
-		o, err := resSG.Find(c, c.Args.Str("group"))
-		if err != nil {
-			return nil, err
-		}
-		return nil, updateTagsForUnset(c, "/security-groups/"+app.Str(o["id"]), o)
-	})
-	r("security group rule create", func(c *app.Ctx) (any, error) { return ruleCreate(c, false) })
-	r("security group rule delete", func(c *app.Ctx) (any, error) { return resSGRule.SimpleDelete(c, "rule", "rule", "rules") })
-	r("security group rule list", sgRuleList)
-	r("security group rule show", func(c *app.Ctx) (any, error) { return ruleShow(c, resSGRule) })
-	r("default security group rule create", func(c *app.Ctx) (any, error) { return ruleCreate(c, true) })
-	r("default security group rule delete", func(c *app.Ctx) (any, error) {
-		return resDefSGRule.SimpleDelete(c, "rule", "default security group rule", "default rules")
-	})
-	r("default security group rule list", defRuleList)
-	r("default security group rule show", func(c *app.Ctx) (any, error) { return ruleShow(c, resDefSGRule) })
-	r("floating ip create", fipCreate)
-	r("floating ip delete", func(c *app.Ctx) (any, error) {
-		return nil, DeleteLoop(c, c.Args.List("floating_ip"), "floating_ip", "floating_ips", func(n string) error {
-			o, err := resFIP.findFIP(c, n)
-			if err != nil {
-				return err
-			}
-			return resFIP.Delete(c, app.Str(o["id"]))
-		})
-	})
-	r("floating ip list", fipList)
-	r("floating ip set", fipSet)
-	r("floating ip show", func(c *app.Ctx) (any, error) {
-		o, err := resFIP.findFIP(c, c.Args.Str("floating_ip"))
-		if err != nil {
-			return nil, err
-		}
-		return resFIP.Show(o), nil
-	})
-	r("floating ip unset", fipUnset)
-	r("floating ip pool list", func(c *app.Ctx) (any, error) {
-		return nil, app.Errorf("Floating ip pool operations are only available for Compute v2 network.")
-	})
+	group := cli.Pos("group", "Security group (name or ID)")
+	stateful := []cli.Flag{
+		cli.Bool("stateful", "Stateful security group"),
+		cli.Bool("stateless", "Stateless security group"),
+	}
+	ruleFlags := []cli.Flag{
+		cli.Str("protocol", "IP protocol: name (tcp, udp, icmp, ipv6-icmp...), number (0-255) or any"),
+		cli.Str("dst-port", "Destination port or range, e.g. 22 or 137:139 (TCP/UDP)"),
+		cli.Int("icmp-type", "ICMP type"),
+		cli.Int("icmp-code", "ICMP code"),
+		cli.Bool("ingress", "Rule applies to incoming traffic (default)"),
+		cli.Bool("egress", "Rule applies to outgoing traffic"),
+		cli.Str("ethertype", "Ethertype (default: based on the protocol)").OneOf("IPv4", "IPv6"),
+		cli.Str("remote-ip", "Remote IP prefix (default 0.0.0.0/0 or ::/0)"),
+		cli.Str("description", "Rule description"),
+	}
+	ruleExcl := [][]string{{"ingress", "egress"}, {"remote-ip", "remote-group", "remote-address-group"}}
+	ruleFilters := []cli.Flag{
+		cli.Str("protocol", "Filter by IP protocol"),
+		cli.Str("ethertype", "Filter by ethertype").OneOf("IPv4", "IPv6"),
+		cli.Bool("ingress", "List ingress rules"),
+		cli.Bool("egress", "List egress rules"),
+	}
+	rule := []cli.Arg{cli.Pos("rule", "Rule (ID)")}
+	rules := []cli.Arg{cli.PosMany("rule", "Rule (ID)")}
+
+	cli.Register("network",
+		cli.Cmd{
+			Name: "security group create", Help: "Create a security group", Out: cli.OutShow,
+			Args:  []cli.Arg{cli.Pos("name", "New security group name")},
+			Flags: join([]cli.Flag{cli.Str("description", "Security group description")}, stateful, projectFlags, tagSetFlags("security group")),
+			Excl:  [][]string{{"stateful", "stateless"}},
+			Run:   sgCreate,
+		},
+		cli.Cmd{Name: "security group delete", Help: "Delete security groups", Args: []cli.Arg{cli.PosMany("group", "Security group (name or ID)")}, Run: del(resSecGroup, "group")},
+		cli.Cmd{
+			Name: "security group list", Help: "List security groups", Out: cli.OutList,
+			Flags: join([]cli.Flag{
+				cli.Bool("share", "List shared security groups"),
+				cli.Bool("no-share", "List non-shared security groups"),
+			}, projectFlags, tagFilterFlags("security group")),
+			Excl: [][]string{{"share", "no-share"}},
+			Run:  sgList,
+		},
+		cli.Cmd{
+			Name: "security group set", Help: "Set security group properties", Args: []cli.Arg{group},
+			Flags: join([]cli.Flag{cli.Str("name", "New name"), cli.Str("description", "New description")}, stateful, tagSetFlags("security group")),
+			Excl:  [][]string{{"stateful", "stateless"}},
+			Run:   sgSet,
+		},
+		cli.Cmd{Name: "security group show", Help: "Show security group details", Out: cli.OutShow, Args: []cli.Arg{group}, Run: show(resSecGroup, "group")},
+		cli.Cmd{
+			Name: "security group unset", Help: "Unset security group properties", Args: []cli.Arg{group},
+			Flags: tagUnsetFlags("security group"),
+			Excl:  [][]string{{"tag", "all-tag"}},
+			Run: func(c *cli.Ctx) error {
+				o, err := c.Find(resSecGroup, c.Arg("group"))
+				if err != nil {
+					return err
+				}
+				return applyTags(c, resSecGroup.Path+"/"+cli.S(o["id"]), o, true)
+			},
+		},
+		cli.Cmd{
+			Name: "security group rule create", Help: "Create a security group rule", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("group", "Security group to add the rule to (name or ID)")},
+			Flags: join(ruleFlags, []cli.Flag{
+				cli.Str("remote-group", "Remote security group (name or ID)"),
+				cli.Str("remote-address-group", "Remote address group (name or ID)"),
+			}, projectFlags),
+			Excl: ruleExcl,
+			Run:  sgRuleCreate,
+		},
+		cli.Cmd{Name: "security group rule delete", Help: "Delete security group rules", Args: rules, Run: del(resSGRule, "rule")},
+		cli.Cmd{
+			Name: "security group rule list", Help: "List security group rules", Out: cli.OutList,
+			Args:  []cli.Arg{cli.PosOpt("group", "List the rules of this security group (name or ID)")},
+			Flags: join(ruleFilters, projectFlags),
+			Excl:  [][]string{{"ingress", "egress"}},
+			Run:   sgRuleList,
+		},
+		cli.Cmd{Name: "security group rule show", Help: "Show security group rule details", Out: cli.OutShow, Args: rule, Run: show(resSGRule, "rule")},
+		cli.Cmd{
+			Name: "default security group rule create", Help: "Add a rule to the default security group template", Out: cli.OutShow,
+			Flags: join(ruleFlags, []cli.Flag{
+				cli.Str("remote-group", "Remote security group (ID)"),
+				cli.Str("remote-address-group", "Remote address group (ID)"),
+				cli.Bool("for-default-sg", "Use the rule in the default security groups created for each project"),
+				cli.Bool("for-custom-sg", "Use the rule in the security groups created by users"),
+			}),
+			Excl: ruleExcl,
+			Run:  sgDefRuleCreate,
+		},
+		cli.Cmd{Name: "default security group rule delete", Help: "Remove rules from the default security group template", Args: rules, Run: del(sgDefRule, "rule")},
+		cli.Cmd{
+			Name: "default security group rule list", Help: "List the rules of the default security group template", Out: cli.OutList,
+			Flags: ruleFilters,
+			Excl:  [][]string{{"ingress", "egress"}},
+			Run:   sgDefRuleList,
+		},
+		cli.Cmd{Name: "default security group rule show", Help: "Show a default security group rule", Out: cli.OutShow, Args: rule, Run: show(sgDefRule, "rule")},
+	)
 }
 
-func sgCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	desc := a.Raw("description")
-	if !a.IsSet("description") {
-		desc = a.Str("name")
-	}
-	attrs := M{"name": a.Str("name"), "description": desc}
-	if a.Bool("stateful") {
-		attrs["stateful"] = true
-	}
-	if a.Bool("stateless") {
-		attrs["stateful"] = false
-	}
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["project_id"] = id
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resSG.Create(c, attrs)
-	if err != nil {
-		return nil, wrapShowErr(err)
-	}
-	if err := updateTagsForSet(c, "/security-groups/"+app.Str(o["id"]), o); err != nil {
-		return nil, err
-	}
-	return resSG.Show(o), nil
+func sgAttrs(c *cli.Ctx) M {
+	attrs := M{}
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "description", "description")
+	setBool(c, attrs, "stateful", "stateless", "stateful")
+	return attrs
 }
 
-func sgList(c *app.Ctx) (any, error) {
-	a := c.Args
+func sgCreate(c *cli.Ctx) error {
+	attrs := sgAttrs(c)
+	attrs["name"] = c.Arg("name")
+	if c.Has("project") {
+		var err error
+		if attrs["project_id"], err = c.ProjectFlag("project"); err != nil {
+			return err
+		}
+	}
+	o, err := create(c, resSecGroup, attrs)
+	if err != nil {
+		return err
+	}
+	if o, err = snTagged(c, resSecGroup, o); err != nil {
+		return err
+	}
+	return c.PrintObj(o)
+}
+
+func sgList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name", "Description", "description", "Project", "project_id", "Tags", "tags", "Shared", "shared")
 	q := url.Values{}
-	if a.Truthy("project") {
-		id, err := projectID(c)
+	boolQuery(c, q, "share", "no-share", "shared")
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
 		if err != nil {
-			return nil, err
+			return err
 		}
 		q.Set("project_id", id)
 	}
-	if a.IsSet("shared") {
-		q.Set("shared", app.PyBool(a.Bool("shared")))
-	}
 	tagFilters(c, q)
-	for _, f := range []string{"id", "name", "description", "project_id", "tags", "shared"} {
-		q.Add("fields", f)
-	}
-	data, err := resSG.ListObjs(c, q)
+	fields(q, cols)
+	items, err := c.GetAll(svc, resSecGroup.Path, resSecGroup.ListKey, q)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return List(data, []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "Description", Key: "description"},
-		{Header: "Project", Key: "project_id"}, {Header: "Tags", Key: "tags"}, {Header: "Shared", Key: "is_shared"}}), nil
+	return c.PrintList(items, cols)
 }
 
-func sgSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resSG.Find(c, a.Str("group"))
+func sgSet(c *cli.Ctx) error {
+	attrs := sgAttrs(c)
+	if !c.Has("tag") && !c.Has("no-tag") {
+		id, err := c.FindID(resSecGroup, c.Arg("group"))
+		if err != nil || len(attrs) == 0 {
+			return err
+		}
+		_, err = update(c, resSecGroup, id, attrs)
+		return err
+	}
+	o, err := c.Find(resSecGroup, c.Arg("group"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	attrs := M{}
-	setIfNotNone(c, attrs, "name", "name")
-	setIfNotNone(c, attrs, "description", "description")
-	if a.Bool("stateful") {
-		attrs["stateful"] = true
+	id := cli.S(o["id"])
+	if len(attrs) > 0 {
+		if _, err := update(c, resSecGroup, id, attrs); err != nil {
+			return err
+		}
 	}
-	if a.Bool("stateless") {
-		attrs["stateful"] = false
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	if _, err := resSG.Update(c, app.Str(o["id"]), attrs); err != nil {
-		return nil, err
-	}
-	return nil, updateTagsForSet(c, "/security-groups/"+app.Str(o["id"]), o)
+	return applyTags(c, resSecGroup.Path+"/"+id, o, false)
 }
 
-func getProtocol(c *app.Ctx) any {
-	var p any = "any"
-	if c.Args.IsSet("protocol") {
-		p = c.Args.Str("protocol")
-	}
-	if c.Args.IsSet("proto") {
-		p = c.Args.Str("proto")
-	}
-	if p == "any" {
-		return nil
-	}
-	return p
-}
-
-func isICMP(p any) bool {
-	switch app.Str(p) {
+func sgICMP(p string) bool {
+	switch strings.ToLower(p) {
 	case "icmp", "icmpv6", "ipv6-icmp", "1", "58":
-		return p != nil
+		return true
 	}
 	return false
 }
 
-func isIPv6Proto(p any) bool {
-	if p == nil {
-		return false
-	}
-	s := app.Str(p)
-	if strings.HasPrefix(s, "ipv6-") {
-		return true
-	}
-	switch s {
+func sgIPv6Proto(p string) bool {
+	switch p = strings.ToLower(p); p {
 	case "icmpv6", "41", "43", "44", "58", "59", "60":
 		return true
 	}
-	return false
+	return strings.HasPrefix(p, "ipv6-")
 }
 
-func ruleCreate(c *app.Ctx, def bool) (any, error) {
-	a := c.Args
-	var sgID string
-	if !def {
-		id, err := resSG.ID(c, a.Str("group"))
-		if err != nil {
-			return nil, err
-		}
-		sgID = id
-	}
-	attrs := M{}
-	proto := getProtocol(c)
-	attrs["protocol"] = proto
-	setIfNotNone(c, attrs, "description", "description")
-	if a.Bool("ingress") || !a.Bool("egress") {
-		attrs["direction"] = "ingress"
-	}
-	if a.Bool("egress") {
+func sgRuleBody(c *cli.Ctx) (M, error) {
+	attrs := M{"direction": "ingress"}
+	if c.Bool("egress") {
 		attrs["direction"] = "egress"
 	}
-	eth := "IPv4"
-	if a.IsSet("ethertype") {
-		eth = a.Str("ethertype")
-	} else if isIPv6Proto(proto) {
-		eth = "IPv6"
+	setStr(c, attrs, "description", "description")
+	proto := c.Str("protocol")
+	if proto != "" && !strings.EqualFold(proto, "any") {
+		attrs["protocol"] = proto
+	}
+	eth := c.Str("ethertype")
+	if eth == "" {
+		eth = "IPv4"
+		if sgIPv6Proto(proto) {
+			eth = "IPv6"
+		}
 	}
 	attrs["ethertype"] = eth
-	dst := app.Slice(a.Raw("dst_port"))
-	if len(dst) > 0 && (a.Truthy("icmp_type") || a.Truthy("icmp_code")) {
-		return nil, app.Errorf("Argument --dst-port not allowed with arguments --icmp-type and --icmp-code")
+	icmp := sgICMP(proto)
+	if c.Has("icmp-code") && !c.Has("icmp-type") {
+		return nil, cli.Errorf("--icmp-code requires --icmp-type")
 	}
-	if !a.IsSet("icmp_type") && a.IsSet("icmp_code") {
-		return nil, app.Errorf("Argument --icmp-type required with argument --icmp-code")
+	if c.Has("icmp-type") {
+		if !icmp {
+			return nil, cli.Errorf("--icmp-type and --icmp-code require an ICMP protocol")
+		}
+		if c.Has("dst-port") {
+			return nil, cli.Errorf("--dst-port is not allowed with --icmp-type and --icmp-code")
+		}
+		attrs["port_range_min"] = c.Int("icmp-type")
+		setInt(c, attrs, "icmp-code", "port_range_max")
 	}
-	icmp := isICMP(proto)
-	if !icmp && (a.Truthy("icmp_type") || a.Truthy("icmp_code")) {
-		return nil, app.Errorf("ICMP IP protocol required with arguments --icmp-type and --icmp-code")
-	}
-	if len(dst) > 0 && !icmp {
-		attrs["port_range_min"] = dst[0]
-		attrs["port_range_max"] = dst[1]
-	}
-	if a.IsSet("icmp_type") && a.Int("icmp_type") >= 0 {
-		attrs["port_range_min"] = a.Int("icmp_type")
-	}
-	if a.IsSet("icmp_code") && a.Int("icmp_code") >= 0 {
-		attrs["port_range_max"] = a.Int("icmp_code")
+	if p := c.Str("dst-port"); p != "" && !icmp {
+		lo, hi, ok := strings.Cut(p, ":")
+		if !ok {
+			hi = lo
+		}
+		attrs["port_range_min"], attrs["port_range_max"] = sgPort(lo), sgPort(hi)
 	}
 	switch {
-	case a.IsSet("remote_group"):
-		if def {
-			attrs["remote_group_id"] = a.Str("remote_group")
-		} else {
-			id, err := resSG.ID(c, a.Str("remote_group"))
-			if err != nil {
-				return nil, err
-			}
-			attrs["remote_group_id"] = id
-		}
-	case a.IsSet("remote_address_group"):
-		if def {
-			attrs["remote_address_group_id"] = a.Str("remote_address_group")
-		} else {
-			id, err := resAddrGroup.ID(c, a.Str("remote_address_group"))
-			if err != nil {
-				return nil, err
-			}
-			attrs["remote_address_group_id"] = id
-		}
-	case a.IsSet("remote_ip"):
-		attrs["remote_ip_prefix"] = a.Str("remote_ip")
-	case eth == "IPv4":
-		attrs["remote_ip_prefix"] = "0.0.0.0/0"
+	case c.Has("remote-ip"):
+		attrs["remote_ip_prefix"] = c.Str("remote-ip")
+	case c.Has("remote-group"), c.Has("remote-address-group"):
 	case eth == "IPv6":
 		attrs["remote_ip_prefix"] = "::/0"
+	default:
+		attrs["remote_ip_prefix"] = "0.0.0.0/0"
 	}
-	res := resSGRule
-	if def {
-		res = resDefSGRule
-		attrs["used_in_default_sg"] = a.Bool("for_default_sg")
-		attrs["used_in_non_default_sg"] = a.Bool("for_custom_sg")
-	} else {
-		attrs["security_group_id"] = sgID
-		if a.IsSet("project") {
-			id, err := projectID(c)
-			if err != nil {
-				return nil, err
-			}
-			attrs["project_id"] = id
-		}
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := res.Create(c, attrs)
-	if err != nil {
-		if def {
-			return nil, err
-		}
-		return nil, wrapShowErr(err)
-	}
-	return res.Show(o), nil
+	return attrs, nil
 }
 
-func formatPortRange(r M) string {
-	min, max := r["port_range_min"], r["port_range_max"]
-	if isICMP(r["protocol"]) {
-		s := ""
-		if app.Truthy(min) {
-			s += "type=" + output.PyStr(min)
-		}
-		if app.Truthy(max) {
-			s += ":code=" + output.PyStr(max)
-		}
-		return s
+func sgPort(s string) any {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
 	}
-	if app.Truthy(min) || app.Truthy(max) {
-		mn, mx := output.PyStr(min), output.PyStr(max)
-		if min == nil {
-			mn = mx
-		}
-		if max == nil {
-			mx = mn
-		}
-		return mn + ":" + mx
-	}
-	return ""
+	return s
 }
 
-func formatRemoteIP(r M) any {
-	p := r["remote_ip_prefix"]
-	if p == nil {
-		switch app.Str(r["ether_type"]) {
-		case "IPv4":
-			return "0.0.0.0/0"
-		case "IPv6":
+func sgRuleCreate(c *cli.Ctx) error {
+	attrs, err := sgRuleBody(c)
+	if err != nil {
+		return err
+	}
+	if attrs["security_group_id"], err = c.FindID(resSecGroup, c.Arg("group")); err != nil {
+		return err
+	}
+	if c.Has("remote-group") {
+		if attrs["remote_group_id"], err = c.FindID(resSecGroup, c.Str("remote-group")); err != nil {
+			return err
+		}
+	}
+	if c.Has("remote-address-group") {
+		if attrs["remote_address_group_id"], err = c.FindID(resAddrGroup, c.Str("remote-address-group")); err != nil {
+			return err
+		}
+	}
+	if c.Has("project") {
+		if attrs["project_id"], err = c.ProjectFlag("project"); err != nil {
+			return err
+		}
+	}
+	o, err := create(c, resSGRule, attrs)
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(o)
+}
+
+func sgDefRuleCreate(c *cli.Ctx) error {
+	attrs, err := sgRuleBody(c)
+	if err != nil {
+		return err
+	}
+	setStr(c, attrs, "remote-group", "remote_group_id")
+	setStr(c, attrs, "remote-address-group", "remote_address_group_id")
+	attrs["used_in_default_sg"] = c.Bool("for-default-sg")
+	attrs["used_in_non_default_sg"] = c.Bool("for-custom-sg")
+	o, err := create(c, sgDefRule, attrs)
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(o)
+}
+
+func sgRuleCols(extra ...string) []cli.Col {
+	cols := cli.Cols(append([]string{"ID", "id", "IP Protocol", "protocol", "Ethertype", "ethertype", "IP Range", "remote_ip_prefix",
+		"Port Range", "port_range_min", "Direction", "direction", "Remote Security Group", "remote_group_id",
+		"Remote Address Group", "remote_address_group_id"}, extra...)...)
+	cols[3].Fmt = func(v any, o M) any {
+		if v != nil || o["remote_group_id"] != nil || o["remote_address_group_id"] != nil {
+			return v
+		}
+		if o["ethertype"] == "IPv6" {
 			return "::/0"
 		}
+		return "0.0.0.0/0"
 	}
-	return p
+	cols[4].Fmt = func(v any, o M) any {
+		lo, hi := cli.S(v), cli.S(o["port_range_max"])
+		if sgICMP(cli.S(o["protocol"])) {
+			s := ""
+			if lo != "" {
+				s = "type=" + lo
+			}
+			if hi != "" {
+				s += ":code=" + hi
+			}
+			return s
+		}
+		if lo == "" && hi == "" {
+			return ""
+		}
+		if lo == "" {
+			lo = hi
+		}
+		if hi == "" {
+			hi = lo
+		}
+		return lo + ":" + hi
+	}
+	return cols
 }
 
-func ruleShow(c *app.Ctx, res Res) (any, error) {
-	o, err := res.Find(c, c.Args.Str("rule"))
-	if err != nil {
-		return nil, wrapShowErr(err)
-	}
-	d := app.SDK(res.SDK, o)
-	if !app.Truthy(d["remote_ip_prefix"]) {
-		d["remote_ip_prefix"] = formatRemoteIP(d)
-	}
-	return app.SDKShow(d, res.ColumnMap, res.Hidden, res.Fmt), nil
-}
-
-func sgRuleList(c *app.Ctx) (any, error) {
-	a := c.Args
-	if a.Bool("long") {
-		c.Warn("The --long option has been deprecated and is no longer needed")
-	}
-	hdrs := []string{"ID", "IP Protocol", "Ethertype", "IP Range", "Port Range", "Direction", "Remote Security Group", "Remote Address Group"}
-	keys := []string{"id", "protocol", "ether_type", "remote_ip_prefix", "port_range", "direction", "remote_group_id", "remote_address_group_id"}
+func sgRuleQuery(c *cli.Ctx, cols []cli.Col) url.Values {
 	q := url.Values{}
-	if a.IsSet("group") {
-		id, err := resSG.ID(c, a.Str("group"))
+	if v := c.Str("protocol"); v != "" {
+		q.Set("protocol", v)
+	}
+	if v := c.Str("ethertype"); v != "" {
+		q.Set("ethertype", v)
+	}
+	if c.Bool("ingress") {
+		q.Set("direction", "ingress")
+	} else if c.Bool("egress") {
+		q.Set("direction", "egress")
+	}
+	fields(q, cols)
+	q.Add("fields", "port_range_max")
+	return q
+}
+
+func sgRuleList(c *cli.Ctx) error {
+	var cols []cli.Col
+	if c.Arg("group") == "" {
+		cols = sgRuleCols("Security Group", "security_group_id")
+	} else {
+		cols = sgRuleCols()
+	}
+	q := sgRuleQuery(c, cols)
+	if g := c.Arg("group"); g != "" {
+		id, err := c.FindID(resSecGroup, g)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		q.Set("security_group_id", id)
-	} else {
-		hdrs = append(hdrs, "Security Group")
-		keys = append(keys, "security_group_id")
 	}
-	if a.Bool("ingress") {
-		q.Set("direction", "ingress")
-	}
-	if a.Bool("egress") {
-		q.Set("direction", "egress")
-	}
-	if a.IsSet("protocol") {
-		q.Set("protocol", a.Str("protocol"))
-	}
-	if a.IsSet("project") {
-		id, err := projectID(c)
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
 		if err != nil {
-			return nil, err
-		}
-		q.Set("tenant_id", id)
-		q.Set("project_id", id)
-	}
-	data, err := resSGRule.ListObjs(c, q)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range data {
-		r["port_range"] = formatPortRange(r)
-		r["remote_ip_prefix"] = formatRemoteIP(r)
-	}
-	var cols []app.Col
-	for i := range hdrs {
-		cols = append(cols, app.Col{Header: hdrs[i], Key: keys[i]})
-	}
-	return app.MakeList(data, cols), nil
-}
-
-func defRuleList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	if a.Bool("ingress") {
-		q.Set("direction", "ingress")
-	}
-	if a.Bool("egress") {
-		q.Set("direction", "egress")
-	}
-	if a.IsSet("protocol") {
-		q.Set("protocol", a.Str("protocol"))
-	}
-	data, err := resDefSGRule.ListObjs(c, q)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range data {
-		r["port_range"] = formatPortRange(r)
-		r["remote_ip_prefix"] = formatRemoteIP(r)
-	}
-	hdrs := []string{"ID", "IP Protocol", "Ethertype", "IP Range", "Port Range", "Direction", "Remote Security Group", "Remote Address Group", "Used in default Security Group", "Used in custom Security Group"}
-	keys := []string{"id", "protocol", "ether_type", "remote_ip_prefix", "port_range", "direction", "remote_group_id", "remote_address_group_id", "used_in_default_sg", "used_in_non_default_sg"}
-	var cols []app.Col
-	for i := range hdrs {
-		cols = append(cols, app.Col{Header: hdrs[i], Key: keys[i]})
-	}
-	return app.MakeList(data, cols), nil
-}
-
-// ---------------- floating ips ----------------
-
-func fipCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	attrs := M{}
-	if a.IsSet("network") {
-		id, err := resNetwork.ID(c, a.Str("network"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["floating_network_id"] = id
-	}
-	if a.Truthy("subnet") {
-		id, err := resSubnet.ID(c, a.Str("subnet"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["subnet_id"] = id
-	}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["port_id"] = id
-	}
-	setIfTruthy(c, attrs, "floating_ip_address", "floating_ip_address")
-	setIfTruthy(c, attrs, "fixed_ip_address", "fixed_ip_address")
-	if a.Truthy("qos_policy") {
-		id, err := resQoSPolicy.ID(c, a.Str("qos_policy"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["qos_policy_id"] = id
-	}
-	setIfNotNone(c, attrs, "description", "description")
-	if a.Truthy("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["project_id"] = id
-	}
-	setIfTruthy(c, attrs, "dns_domain", "dns_domain")
-	setIfTruthy(c, attrs, "dns_name", "dns_name")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resFIP.Create(c, attrs)
-	if err != nil {
-		return nil, wrapShowErr(err)
-	}
-	if err := updateTagsForSet(c, "/floatingips/"+app.Str(o["id"]), o); err != nil {
-		return nil, err
-	}
-	return app.SDKShow(app.SDK(resFIP.SDK, o), nil, resFIP.Hidden, nil), nil
-}
-
-func fipList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	for _, x := range []struct {
-		dest, key string
-		r         Res
-	}{{"networks", "floating_network_id", resNetwork}, {"ports", "port_id", resPort}, {"routers", "router_id", resRouter}} {
-		if a.IsSet(x.dest) {
-			for _, n := range a.List(x.dest) {
-				id, err := x.r.ID(c, n)
-				if err != nil {
-					return nil, err
-				}
-				q.Add(x.key, id)
-			}
-		}
-	}
-	if a.IsSet("fixed_ip_address") {
-		q.Set("fixed_ip_address", a.Str("fixed_ip_address"))
-	}
-	if a.IsSet("floating_ip_address") {
-		q.Set("floating_ip_address", a.Str("floating_ip_address"))
-	}
-	if a.Truthy("status") {
-		q.Set("status", a.Str("status"))
-	}
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
+			return err
 		}
 		q.Set("project_id", id)
 	}
-	tagFilters(c, q)
-	data, err := resFIP.ListObjs(c, q)
+	items, err := c.GetAll(svc, resSGRule.Path, resSGRule.ListKey, q)
 	if err != nil {
-		if strings.Contains(err.Error(), "404") {
-			data = nil
-		} else {
-			return nil, err
-		}
+		return err
 	}
-	cols := []app.Col{{Header: "ID", Key: "id"}, {Header: "Floating IP Address", Key: "floating_ip_address"}, {Header: "Fixed IP Address", Key: "fixed_ip_address"},
-		{Header: "Port", Key: "port_id"}, {Header: "Floating Network", Key: "floating_network_id"}, {Header: "Project", Key: "project_id"}}
-	if a.Bool("long") {
-		cols = append(cols, app.Col{Header: "Router", Key: "router_id"}, app.Col{Header: "Status", Key: "status"}, app.Col{Header: "Description", Key: "description"},
-			app.Col{Header: "Tags", Key: "tags"}, app.Col{Header: "DNS Name", Key: "dns_name"}, app.Col{Header: "DNS Domain", Key: "dns_domain"})
-	}
-	return List(data, cols), nil
+	return c.PrintList(items, cols)
 }
 
-func fipSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resFIP.findFIP(c, a.Str("floating_ip"))
+func sgDefRuleList(c *cli.Ctx) error {
+	cols := sgRuleCols("Used in default Security Group", "used_in_default_sg", "Used in custom Security Group", "used_in_non_default_sg")
+	items, err := c.GetAll(svc, sgDefRule.Path, sgDefRule.ListKey, sgRuleQuery(c, cols))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	attrs := M{}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["port_id"] = id
-	}
-	setIfTruthy(c, attrs, "fixed_ip_address", "fixed_ip_address")
-	setIfTruthy(c, attrs, "description", "description")
-	if a.Truthy("qos_policy") {
-		id, err := resQoSPolicy.ID(c, a.Str("qos_policy"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["qos_policy_id"] = id
-	}
-	if a.Bool("no_qos_policy") {
-		attrs["qos_policy_id"] = nil
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	if len(attrs) > 0 {
-		if _, err := resFIP.Update(c, app.Str(o["id"]), attrs); err != nil {
-			return nil, err
-		}
-	}
-	return nil, updateTagsForSet(c, "/floatingips/"+app.Str(o["id"]), o)
-}
-
-func fipUnset(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resFIP.findFIP(c, a.Str("floating_ip"))
-	if err != nil {
-		return nil, err
-	}
-	attrs := M{}
-	if a.Bool("port") {
-		attrs["port_id"] = nil
-	}
-	if a.Bool("qos_policy") {
-		attrs["qos_policy_id"] = nil
-	}
-	ep, err := extraProps(c, true)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	if len(attrs) > 0 {
-		if _, err := resFIP.Update(c, app.Str(o["id"]), attrs); err != nil {
-			return nil, err
-		}
-	}
-	return nil, updateTagsForUnset(c, "/floatingips/"+app.Str(o["id"]), o)
+	return c.PrintList(items, cols)
 }

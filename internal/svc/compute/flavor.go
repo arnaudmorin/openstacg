@@ -1,4 +1,3 @@
-// Package compute implements the Compute v2 commands.
 package compute
 
 import (
@@ -11,713 +10,757 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
-	"gopenstackclient/internal/output"
-)
-
-type M = app.M
-
-const svc = "compute"
-
-var (
-	fFlavor    = app.Finder{Svc: svc, Path: "/flavors", ListPath: "/flavors/detail", Key: "flavor", ListKey: "flavors", Resource: "Flavor", NameFilter: "name", Query: url.Values{"is_public": {"None"}}}
-	fAggregate = app.Finder{Svc: svc, Path: "/os-aggregates", Key: "aggregate", ListKey: "aggregates", Resource: "Aggregate", NoNameFilter: true}
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 func init() {
-	r := app.Register
-	r("flavor create", flavorCreate)
-	r("flavor delete", flavorDelete)
-	r("flavor list", flavorList)
-	r("flavor set", flavorSet)
-	r("flavor show", flavorShow)
-	r("flavor unset", flavorUnset)
-	r("keypair create", keypairCreate)
-	r("keypair delete", keypairDelete)
-	r("keypair list", keypairList)
-	r("keypair show", keypairShow)
-	r("aggregate add host", func(c *app.Ctx) (any, error) { return aggregateHost(c, "add_host") })
-	r("aggregate remove host", func(c *app.Ctx) (any, error) { return aggregateHost(c, "remove_host") })
-	r("aggregate cache image", aggregateCacheImage)
-	r("aggregate create", aggregateCreate)
-	r("aggregate delete", aggregateDelete)
-	r("aggregate list", aggregateList)
-	r("aggregate set", aggregateSet)
-	r("aggregate show", aggregateShow)
-	r("aggregate unset", aggregateUnset)
+	project := []cli.Flag{
+		cli.Str("project", "Project to grant/revoke access to the private flavor (name or ID)"),
+		cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+	}
+	user := []cli.Flag{
+		cli.Str("user", "Owner of the keypair (admin only, name or ID)"),
+		cli.Str("user-domain", "Domain the user belongs to (name or ID)"),
+	}
+	flavorArg := []cli.Arg{cli.Pos("flavor", "Flavor (name or ID)")}
+	aggArg := []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)")}
+	cli.Register("compute",
+		cli.Cmd{
+			Name: "flavor create", Help: "Create a flavor", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "New flavor name")},
+			Flags: append([]cli.Flag{
+				cli.Str("id", "Flavor ID (default: generated UUID)"),
+				cli.Int("ram", "Memory size in MiB").Def("256"),
+				cli.Int("disk", "Disk size in GiB"),
+				cli.Int("ephemeral", "Ephemeral disk size in GiB"),
+				cli.Int("swap", "Swap size in MiB"),
+				cli.Int("vcpus", "Number of vCPUs").Def("1"),
+				cli.Str("rxtx-factor", "RX/TX factor"),
+				cli.Bool("public", "Flavor is available to all projects (default)"),
+				cli.Bool("private", "Flavor is only available to granted projects"),
+				cli.KV("property", "Extra spec to set (repeatable)"),
+				cli.Str("description", "Flavor description (microversion 2.55)"),
+			}, project...),
+			Excl: [][]string{{"public", "private"}},
+			Run:  flvCreate,
+		},
+		cli.Cmd{Name: "flavor delete", Help: "Delete flavors", Args: []cli.Arg{cli.PosMany("flavor", "Flavor (name or ID)")}, Run: flvDelete},
+		cli.Cmd{
+			Name: "flavor list", Help: "List flavors", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("public", "List only public flavors (default)"),
+				cli.Bool("private", "List only private flavors"),
+				cli.Bool("all", "List public and private flavors"),
+				cli.Int("min-disk", "Minimum disk size in GiB"),
+				cli.Int("min-ram", "Minimum memory size in MiB"),
+				cli.Bool("long", "List more fields"),
+				cli.Int("limit", "Maximum number of flavors to return"),
+				cli.Str("marker", "Last flavor ID of the previous page"),
+			},
+			Excl: [][]string{{"public", "private", "all"}},
+			Run:  flvList,
+		},
+		cli.Cmd{
+			Name: "flavor set", Help: "Set flavor properties", Args: flavorArg,
+			Flags: append([]cli.Flag{
+				cli.KV("property", "Extra spec to add or modify (repeatable)"),
+				cli.Bool("no-property", "Remove all extra specs (with --property: replace them)"),
+				cli.Str("description", "Flavor description (microversion 2.55)"),
+			}, project...),
+			Run: flvSet,
+		},
+		cli.Cmd{Name: "flavor show", Help: "Show flavor details", Out: cli.OutShow, Args: flavorArg, Run: flvShow},
+		cli.Cmd{
+			Name: "flavor unset", Help: "Unset flavor properties", Args: flavorArg,
+			Flags: append([]cli.Flag{cli.List("property", "Extra spec to remove (repeatable)")}, project...),
+			Run:   flvUnset,
+		},
+
+		cli.Cmd{
+			Name: "keypair create", Help: "Create a keypair (generates an ssh-ed25519 key without --public-key)", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "New keypair name")},
+			Flags: append([]cli.Flag{
+				cli.Str("public-key", "Public key file to import"),
+				cli.Str("private-key", "File to save the generated private key to (default: print it)"),
+				cli.Str("type", "Keypair type (microversion 2.2)").OneOf("ssh", "x509"),
+			}, user...),
+			Excl: [][]string{{"public-key", "private-key"}},
+			Run:  kpCreate,
+		},
+		cli.Cmd{Name: "keypair delete", Help: "Delete keypairs", Args: []cli.Arg{cli.PosMany("name", "Keypair name")}, Flags: user, Run: kpDelete},
+		cli.Cmd{
+			Name: "keypair list", Help: "List keypairs", Out: cli.OutList,
+			Flags: append([]cli.Flag{
+				cli.Str("project", "List keypairs of all users of this project (admin only, name or ID)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.Int("limit", "Maximum number of keypairs to return (microversion 2.35)"),
+				cli.Str("marker", "Last keypair name of the previous page (microversion 2.35)"),
+			}, user...),
+			Excl: [][]string{{"user", "project"}, {"project", "marker"}},
+			Run:  kpList,
+		},
+		cli.Cmd{
+			Name: "keypair show", Help: "Show keypair details", Out: cli.OutShow,
+			Args:  []cli.Arg{cli.Pos("name", "Keypair name")},
+			Flags: append([]cli.Flag{cli.Bool("public-key", "Print only the public key")}, user...),
+			Run:   kpShow,
+		},
+
+		cli.Cmd{Name: "aggregate add host", Help: "Add a host to an aggregate", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)"), cli.Pos("host", "Host to add")}, Run: aggHost("add_host")},
+		cli.Cmd{Name: "aggregate remove host", Help: "Remove a host from an aggregate", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)"), cli.Pos("host", "Host to remove")}, Run: aggHost("remove_host")},
+		cli.Cmd{
+			Name: "aggregate cache image", Help: "Request image caching on the aggregate hosts (microversion 2.81)",
+			Args: []cli.Arg{cli.Pos("aggregate", "Aggregate (name or ID)"), cli.PosMany("image", "Image (name or ID)")},
+			Run:  aggCacheImage,
+		},
+		cli.Cmd{
+			Name: "aggregate create", Help: "Create an aggregate", Out: cli.OutShow,
+			Args:  []cli.Arg{cli.Pos("name", "New aggregate name")},
+			Flags: []cli.Flag{cli.Str("zone", "Availability zone name"), cli.KV("property", "Metadata to set (repeatable)")},
+			Run:   aggCreate,
+		},
+		cli.Cmd{Name: "aggregate delete", Help: "Delete aggregates", Args: []cli.Arg{cli.PosMany("aggregate", "Aggregate (name or ID)")}, Run: aggDelete},
+		cli.Cmd{Name: "aggregate list", Help: "List aggregates", Out: cli.OutList, Flags: []cli.Flag{cli.Bool("long", "List more fields")}, Run: aggList},
+		cli.Cmd{
+			Name: "aggregate set", Help: "Set aggregate properties", Args: aggArg,
+			Flags: []cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Str("zone", "Availability zone name"),
+				cli.KV("property", "Metadata to set (repeatable)"),
+				cli.Bool("no-property", "Remove all metadata (with --property: replace them)"),
+			},
+			Run: aggSet,
+		},
+		cli.Cmd{Name: "aggregate show", Help: "Show aggregate details", Out: cli.OutShow, Args: aggArg, Run: func(c *cli.Ctx) error {
+			o, err := aggFind(c, c.Arg("aggregate"))
+			if err != nil {
+				return err
+			}
+			return c.PrintObj(o)
+		}},
+		cli.Cmd{
+			Name: "aggregate unset", Help: "Unset aggregate properties", Args: aggArg,
+			Flags: []cli.Flag{cli.List("property", "Metadata key to remove (repeatable)")},
+			Run:   aggUnset,
+		},
+	)
 }
 
-func deleteLoop(c *app.Ctx, items []string, logMsg, summary string, fn func(string) error) error {
-	failed := 0
-	for _, i := range items {
-		if err := fn(i); err != nil {
-			failed++
-			c.Error(logMsg, i, err)
+func xtraMV(c *cli.Ctx, v string, flags ...string) error {
+	for _, f := range flags {
+		if c.Has(f) {
+			return c.RequireMV(svc, v, "--"+f)
 		}
-	}
-	if failed > 0 {
-		return app.Errorf(summary, failed, len(items))
 	}
 	return nil
 }
 
-// findProjectID mimics identity_common.find_project(...).id (keystoneclient).
-func findProjectID(c *app.Ctx, name, domain string) (string, error) {
-	q := url.Values{}
-	if domain != "" {
-		d, err := c.Find(app.Finder{Svc: "identity", Path: "/domains", Key: "domain", ListKey: "domains", Resource: "domain", OSCStyle: true, NameFilter: "name"}, domain)
-		if err != nil {
-			return "", err
-		}
-		q.Set("domain_id", app.Str(d["id"]))
-	}
-	p, err := c.Find(app.Finder{Svc: "identity", Path: "/projects", Key: "project", ListKey: "projects", Resource: "project", OSCStyle: true, NameFilter: "name", Query: q}, name)
-	if err != nil {
-		if he, ok := err.(*cloud.HTTPError); ok && he.Status == 403 {
-			return name, nil
-		}
-		return "", err
-	}
-	return app.Str(p["id"]), nil
+func flvPath(id string, sub ...string) string {
+	return "/flavors/" + url.PathEscape(id) + strings.Join(sub, "")
 }
 
-func findUserID(c *app.Ctx, name, domain string) (string, error) {
-	q := url.Values{}
-	if domain != "" {
-		d, err := c.Find(app.Finder{Svc: "identity", Path: "/domains", Key: "domain", ListKey: "domains", Resource: "domain", OSCStyle: true, NameFilter: "name"}, domain)
-		if err != nil {
-			return "", err
-		}
-		q.Set("domain_id", app.Str(d["id"]))
+func flvSpecs(c *cli.Ctx, f M) (M, error) {
+	if c.MVAtLeast(svc, "2.61") {
+		return cli.Sub(f, "extra_specs"), nil
 	}
-	u, err := c.Find(app.Finder{Svc: "identity", Path: "/users", Key: "user", ListKey: "users", Resource: "user", OSCStyle: true, NameFilter: "name", Query: q}, name)
-	if err != nil {
-		if he, ok := err.(*cloud.HTTPError); ok && he.Status == 403 {
-			return name, nil
-		}
-		return "", err
-	}
-	return app.Str(u["id"]), nil
-}
-
-// ---------------- flavors ----------------
-
-var flavorFmt = map[string]func(any) any{"extra_specs": app.FDict, "properties": app.FDict}
-
-func flavorShowCols(d M) any {
-	return app.SDKShow(d, map[string]string{"extra_specs": "properties", "ephemeral": "OS-FLV-EXT-DATA:ephemeral", "is_disabled": "OS-FLV-DISABLED:disabled", "is_public": "os-flavor-access:is_public"},
-		[]string{"links", "location", "original_name"}, flavorFmt)
-}
-
-// findFlavor mimics compute.find_flavor(name_or_id, get_extra_specs=...)
-func findFlavor(c *app.Ctx, name string, extraSpecs bool) (M, error) {
-	f := fFlavor
-	f.Path = "/flavors"
-	o, err := c.Find(f, name)
+	m, err := c.Get(svc, flvPath(cli.S(f["id"]), "/os-extra_specs"), nil)
 	if err != nil {
 		return nil, err
 	}
-	d := app.SDK("compute.Flavor", o)
-	if extraSpecs && len(app.ToMapAny(d["extra_specs"])) == 0 {
-		es, err := c.Get(svc, "/flavors/"+app.Str(d["id"])+"/os-extra_specs", nil)
-		if err == nil {
-			d["extra_specs"] = es["extra_specs"]
-		}
-	}
-	return d, nil
+	return cli.Sub(m, "extra_specs"), nil
 }
 
-func flavorCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	if a.Truthy("project") && a.Bool("public") {
-		return nil, app.Errorf("--project is only allowed with --private")
+func flvAccess(c *cli.Ctx, f M, action string) error {
+	if !c.Has("project") {
+		return nil
 	}
-	var id any = a.Raw("id")
-	if a.Str("id") == "auto" {
-		id = nil
-		c.Warn("Passing '--id auto' is deprecated. Nova will automatically assign a UUID-like ID if no ID is provided. Omit the '--id' parameter instead.")
+	if cli.Truthy(f["os-flavor-access:is_public"]) {
+		return cli.Errorf("cannot change project access of a public flavor")
 	}
-	body := M{"name": a.Str("name"), "ram": a.Int("ram"), "vcpus": a.Int("vcpus"), "disk": a.Int("disk"), "id": id,
-		"OS-FLV-EXT-DATA:ephemeral": a.Int("ephemeral"), "swap": a.Int("swap"), "rxtx_factor": a.Raw("rxtx_factor"), "os-flavor-access:is_public": a.Bool("public")}
-	if a.Truthy("description") {
-		if !c.SupportsMV(svc, "2.55") {
-			return nil, app.Errorf("The --description parameter requires server support for API microversion 2.55")
-		}
-		body["description"] = a.Str("description")
-	}
-	o, err := c.PostKey(svc, "/flavors", "flavor", M{"flavor": body})
+	pid, err := c.ProjectFlag("project")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d := app.SDK("compute.Flavor", o)
-	if a.Truthy("project") {
-		pid, err := findProjectID(c, a.Str("project"), a.Str("project_domain"))
-		if err == nil {
-			_, err = c.Action(svc, "/flavors/"+app.Str(d["id"])+"/action", M{"addTenantAccess": M{"tenant": pid}})
-		}
-		if err != nil {
-			c.Error("Failed to add project %s access to flavor: %s", a.Str("project"), err)
-		}
+	_, err = c.Post(svc, flvPath(cli.S(f["id"]), "/action"), M{action: M{"tenant": pid}})
+	return err
+}
+
+func flvCreate(c *cli.Ctx) error {
+	if c.Has("project") && !c.Bool("private") {
+		return cli.Errorf("--project requires --private")
 	}
-	if p := a.Dict("properties"); len(p) > 0 {
-		es, err := c.Post(svc, "/flavors/"+app.Str(d["id"])+"/os-extra_specs", M{"extra_specs": p})
+	body := M{"name": c.Arg("name"), "ram": c.Int("ram"), "vcpus": c.Int("vcpus"), "disk": c.Int("disk"),
+		"os-flavor-access:is_public": !c.Bool("private")}
+	if id := c.Str("id"); id != "" && id != "auto" {
+		body["id"] = id
+	}
+	if c.Has("ephemeral") {
+		body["OS-FLV-EXT-DATA:ephemeral"] = c.Int("ephemeral")
+	}
+	if c.Has("swap") {
+		body["swap"] = c.Int("swap")
+	}
+	if c.Has("rxtx-factor") {
+		f, err := strconv.ParseFloat(c.Str("rxtx-factor"), 64)
 		if err != nil {
-			c.Error("Failed to set flavor properties: %s", err)
-		} else if es["extra_specs"] != nil {
-			d["extra_specs"] = es["extra_specs"]
+			return cli.Errorf("invalid --rxtx-factor %q", c.Str("rxtx-factor"))
+		}
+		body["rxtx_factor"] = f
+	}
+	if c.Has("description") {
+		if err := c.RequireMV(svc, "2.55", "--description"); err != nil {
+			return err
+		}
+		body["description"] = c.Str("description")
+	}
+	m, err := c.Post(svc, "/flavors", M{"flavor": body})
+	if err != nil {
+		return err
+	}
+	f := cli.Sub(m, "flavor")
+	if err := flvAccess(c, f, "addTenantAccess"); err != nil {
+		c.Errorf("failed to grant project access: %v", err)
+	}
+	if p := c.KVAny("property"); p != nil {
+		r, err := c.Post(svc, flvPath(cli.S(f["id"]), "/os-extra_specs"), M{"extra_specs": p})
+		if err != nil {
+			c.Errorf("failed to set extra specs: %v", err)
 		} else {
-			d["extra_specs"] = p
+			f["extra_specs"] = r["extra_specs"]
 		}
 	}
-	return flavorShowCols(d), nil
+	delete(f, "links")
+	return c.PrintObj(f)
 }
 
-func flavorDelete(c *app.Ctx) (any, error) {
-	return nil, deleteLoop(c, c.Args.List("flavor"), "Failed to delete flavor with name or ID '%s': %s", "%d of %d flavors failed to delete.", func(n string) error {
-		f, err := findFlavor(c, n, false)
+func flvDelete(c *cli.Ctx) error {
+	byName := resFlavor
+	byName.AnyID = false
+	return c.Each(c.Args("flavor"), "flavor", func(ref string) error {
+		err := c.Delete(svc, flvPath(ref))
+		if !cloud.IsNotFound(err) {
+			return err
+		}
+		f, err := c.Find(byName, ref)
 		if err != nil {
 			return err
 		}
-		return c.Delete(svc, "/flavors/"+app.Str(f["id"]))
+		return c.Delete(svc, flvPath(cli.S(f["id"])))
 	})
 }
 
-func flavorList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	if !a.Bool("all") {
-		q.Set("is_public", app.PyBool(a.Bool("public")))
-	} else {
+func flvList(c *cli.Ctx) error {
+	q := url.Values{"is_public": {"true"}}
+	switch {
+	case c.Bool("all"):
 		q.Set("is_public", "None")
+	case c.Bool("private"):
+		q.Set("is_public", "false")
 	}
-	if a.Truthy("marker") {
-		q.Set("marker", a.Str("marker"))
-	}
-	if a.Truthy("limit") {
-		q.Set("limit", a.Str("limit"))
-	}
-	if a.Truthy("min_disk") {
-		q.Set("minDisk", a.Str("min_disk"))
-	}
-	if a.Truthy("min_ram") {
-		q.Set("minRam", a.Str("min_ram"))
-	}
-	var data []M
-	var err error
-	if a.Truthy("limit") || a.Truthy("marker") {
-		data, err = c.ListPage(svc, "/flavors/detail", "flavors", q)
-	} else {
-		data, err = c.List(svc, "/flavors/detail", "flavors", q)
-	}
-	if err != nil {
-		return nil, err
-	}
-	data = app.SDKList("compute.Flavor", data)
-	for _, f := range data {
-		if a.Bool("long") && len(app.ToMapAny(f["extra_specs"])) == 0 {
-			es, err := c.Get(svc, "/flavors/"+app.Str(f["id"])+"/os-extra_specs", nil)
-			if err != nil {
-				return nil, err
-			}
-			f["extra_specs"] = es["extra_specs"]
+	for flag, key := range map[string]string{"min-disk": "minDisk", "min-ram": "minRam", "limit": "limit", "marker": "marker"} {
+		if c.Has(flag) {
+			q.Set(key, c.Str(flag))
 		}
 	}
-	cols := []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "RAM", Key: "ram"}, {Header: "Disk", Key: "disk"},
-		{Header: "Ephemeral", Key: "ephemeral"}, {Header: "VCPUs", Key: "vcpus"}, {Header: "Is Public", Key: "is_public"}}
-	if a.Bool("long") {
-		cols = append(cols, app.Col{Header: "Swap", Key: "swap"}, app.Col{Header: "RXTX Factor", Key: "rxtx_factor"}, app.Col{Header: "Properties", Key: "extra_specs", Fmt: app.FDict})
+	get := c.GetAll
+	if c.Has("limit") {
+		get = c.GetPage
 	}
-	return app.MakeListNone(data, cols), nil
+	items, err := get(svc, "/flavors/detail", "flavors", q)
+	if err != nil {
+		return err
+	}
+	cols := cli.Cols("ID", "id", "Name", "name", "RAM", "ram", "Disk", "disk", "Ephemeral", "OS-FLV-EXT-DATA:ephemeral",
+		"VCPUs", "vcpus", "Is Public", "os-flavor-access:is_public")
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Swap", "swap", "RXTX Factor", "rxtx_factor", "Properties", "extra_specs")...)
+		if !c.MVAtLeast(svc, "2.61") {
+			for _, f := range items {
+				if f["extra_specs"], err = flvSpecs(c, f); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return c.PrintList(items, cols)
 }
 
-func flavorSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	f, err := findFlavor(c, a.Str("flavor"), true)
+func flvSet(c *cli.Ctx) error {
+	f, err := c.Find(resFlavor, c.Arg("flavor"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	id := app.Str(f["id"])
-	if a.Truthy("description") {
-		if !c.SupportsMV(svc, "2.55") {
-			return nil, app.Errorf("The --description parameter requires server support for API microversion 2.55")
+	id := cli.S(f["id"])
+	if c.Has("description") {
+		if err := c.RequireMV(svc, "2.55", "--description"); err != nil {
+			return err
 		}
-		if _, err := c.Put(svc, "/flavors/"+id, M{"flavor": M{"description": a.Str("description")}}); err != nil {
-			return nil, err
-		}
-	}
-	result := 0
-	if a.Bool("no_property") {
-		for _, k := range output.SortedKeys(app.ToMapAny(f["extra_specs"])) {
-			if err := c.Delete(svc, "/flavors/"+id+"/os-extra_specs/"+k); err != nil {
-				c.Error("Failed to clear flavor properties: %s", err)
-				result++
-				break
-			}
+		if _, err := c.Put(svc, flvPath(id), M{"flavor": M{"description": c.Str("description")}}); err != nil {
+			return err
 		}
 	}
-	if p := a.Dict("properties"); len(p) > 0 {
-		if _, err := c.Post(svc, "/flavors/"+id+"/os-extra_specs", M{"extra_specs": p}); err != nil {
-			c.Error("Failed to set flavor properties: %s", err)
-			result++
-		}
-	}
-	if a.Truthy("project") {
-		var err error
-		if b, _ := f["is_public"].(bool); b {
-			err = app.Errorf("Cannot set access for a public flavor")
-		} else {
-			var pid string
-			if pid, err = findProjectID(c, a.Str("project"), a.Str("project_domain")); err == nil {
-				_, err = c.Action(svc, "/flavors/"+id+"/action", M{"addTenantAccess": M{"tenant": pid}})
-			}
-		}
+	failed := 0
+	props := c.KVAny("property")
+	if c.Bool("no-property") {
+		specs, err := flvSpecs(c, f)
 		if err != nil {
-			c.Error("Failed to set flavor access to project: %s", err)
-			result++
+			return err
+		}
+		for k := range specs {
+			if _, keep := props[k]; keep {
+				continue
+			}
+			if err := c.Delete(svc, flvPath(id, "/os-extra_specs/", url.PathEscape(k))); err != nil {
+				c.Errorf("failed to remove extra spec %s: %v", k, err)
+				failed++
+			}
 		}
 	}
-	if result > 0 {
-		return nil, app.Errorf("Command Failed: One or more of the operations failed")
+	if props != nil {
+		if _, err := c.Post(svc, flvPath(id, "/os-extra_specs"), M{"extra_specs": props}); err != nil {
+			c.Errorf("failed to set extra specs: %v", err)
+			failed++
+		}
 	}
-	return nil, nil
+	if err := flvAccess(c, f, "addTenantAccess"); err != nil {
+		c.Errorf("failed to grant project access: %v", err)
+		failed++
+	}
+	if failed > 0 {
+		return &cli.ExitError{Code: 1, Msg: "one or more operations failed"}
+	}
+	return nil
 }
 
-func flavorShow(c *app.Ctx) (any, error) {
-	f, err := findFlavor(c, c.Args.Str("flavor"), true)
+func flvShow(c *cli.Ctx) error {
+	f, err := c.Find(resFlavor, c.Arg("flavor"))
+	if err != nil {
+		return err
+	}
+	if !c.MVAtLeast(svc, "2.61") {
+		if f["extra_specs"], err = flvSpecs(c, f); err != nil {
+			return err
+		}
+	}
+	if !cli.Truthy(f["os-flavor-access:is_public"]) {
+		m, err := c.Get(svc, flvPath(cli.S(f["id"]), "/os-flavor-access"), nil)
+		if err != nil {
+			c.Warn("cannot list flavor access: %v", err)
+		} else {
+			ids := []any{}
+			for _, a := range cli.Maps(m["flavor_access"]) {
+				ids = append(ids, a["tenant_id"])
+			}
+			f["access_project_ids"] = ids
+		}
+	}
+	delete(f, "links")
+	return c.PrintObj(f)
+}
+
+func flvUnset(c *cli.Ctx) error {
+	f, err := c.Find(resFlavor, c.Arg("flavor"))
+	if err != nil {
+		return err
+	}
+	failed := 0
+	for _, k := range c.List("property") {
+		if err := c.Delete(svc, flvPath(cli.S(f["id"]), "/os-extra_specs/", url.PathEscape(k))); err != nil {
+			c.Errorf("failed to remove extra spec %s: %v", k, err)
+			failed++
+		}
+	}
+	if err := flvAccess(c, f, "removeTenantAccess"); err != nil {
+		c.Errorf("failed to revoke project access: %v", err)
+		failed++
+	}
+	if failed > 0 {
+		return &cli.ExitError{Code: 1, Msg: "one or more operations failed"}
+	}
+	return nil
+}
+
+func kpUserQuery(c *cli.Ctx) (url.Values, error) {
+	if !c.Has("user") {
+		return nil, nil
+	}
+	if err := c.RequireMV(svc, "2.10", "--user"); err != nil {
+		return nil, err
+	}
+	uid, err := c.UserID(c.Str("user"), c.Str("user-domain"))
 	if err != nil {
 		return nil, err
 	}
-	var access any
-	if b, _ := f["is_public"].(bool); !b {
-		r, err := c.GetNoMV(svc, "/flavors/"+app.Str(f["id"])+"/os-flavor-access")
-		if err != nil {
-			c.Error("Failed to get access projects list for flavor '%s': %s", c.Args.Str("flavor"), err)
-		} else {
-			l := []any{}
-			for _, x := range app.ToMaps(r["flavor_access"]) {
-				l = append(l, x["tenant_id"])
-			}
-			access = l
-		}
-	}
-	f["access_project_ids"] = access
-	return flavorShowCols(f), nil
+	return url.Values{"user_id": {uid}}, nil
 }
 
-func flavorUnset(c *app.Ctx) (any, error) {
-	a := c.Args
-	f, err := findFlavor(c, a.Str("flavor"), true)
-	if err != nil {
-		return nil, err
-	}
-	id := app.Str(f["id"])
-	result := 0
-	for _, k := range a.List("properties") {
-		if err := c.Delete(svc, "/flavors/"+id+"/os-extra_specs/"+k); err != nil {
-			c.Error("Failed to unset flavor property: %s", err)
-			result++
-		}
-	}
-	if a.Truthy("project") {
-		var err error
-		if b, _ := f["is_public"].(bool); b {
-			err = app.Errorf("Cannot remove access for a public flavor")
-		} else {
-			var pid string
-			if pid, err = findProjectID(c, a.Str("project"), a.Str("project_domain")); err == nil {
-				_, err = c.Action(svc, "/flavors/"+id+"/action", M{"removeTenantAccess": M{"tenant": pid}})
-			}
-		}
-		if err != nil {
-			c.Error("Failed to remove flavor access from project: %s", err)
-			result++
-		}
-	}
-	if result > 0 {
-		return nil, app.Errorf("Command Failed: One or more of the operations failed")
-	}
-	return nil, nil
-}
+func kpPath(name string) string { return "/os-keypairs/" + url.PathEscape(name) }
 
-// ---------------- keypairs ----------------
-
-func expandUser(p string) string {
-	if strings.HasPrefix(p, "~") {
+func kpExpand(p string) string {
+	if strings.HasPrefix(p, "~/") {
 		home, _ := os.UserHomeDir()
-		return filepath.Join(home, p[1:])
+		return filepath.Join(home, p[2:])
 	}
 	return p
 }
 
-func sshString(b []byte) []byte {
-	out := make([]byte, 4+len(b))
-	binary.BigEndian.PutUint32(out, uint32(len(b)))
-	copy(out[4:], b)
-	return out
+func kpSSHString(b []byte) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...)
 }
 
-// generateKeypair creates an ed25519 key in OpenSSH formats.
-func generateKeypair() (priv, pub string) {
+func kpGenerate() (priv, pub string) {
 	pk, sk, _ := ed25519.GenerateKey(rand.Reader)
-	pubBlob := append(sshString([]byte("ssh-ed25519")), sshString(pk)...)
-	pub = "ssh-ed25519 " + base64.StdEncoding.EncodeToString(pubBlob)
-	var check [4]byte
-	rand.Read(check[:])
-	var body []byte
-	body = append(body, check[:]...)
-	body = append(body, check[:]...)
-	body = append(body, sshString([]byte("ssh-ed25519"))...)
-	body = append(body, sshString(pk)...)
-	body = append(body, sshString(sk)...)
-	body = append(body, sshString(nil)...) // comment
-	for i := 1; len(body)%8 != 0; i++ {
-		body = append(body, byte(i))
+	blob := append(kpSSHString([]byte("ssh-ed25519")), kpSSHString(pk)...)
+	check := make([]byte, 4)
+	rand.Read(check)
+	body := append(append(check, check...), blob...)
+	body = append(body, kpSSHString(sk)...)
+	body = append(body, kpSSHString(nil)...)
+	for i := byte(1); len(body)%8 != 0; i++ {
+		body = append(body, i)
 	}
-	var blob []byte
-	blob = append(blob, []byte("openssh-key-v1\x00")...)
-	blob = append(blob, sshString([]byte("none"))...)
-	blob = append(blob, sshString([]byte("none"))...)
-	blob = append(blob, sshString(nil)...)
-	blob = append(blob, 0, 0, 0, 1)
-	blob = append(blob, sshString(pubBlob)...)
-	blob = append(blob, sshString(body)...)
-	priv = string(pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: blob}))
-	return priv, pub
+	key := []byte("openssh-key-v1\x00")
+	key = append(key, kpSSHString([]byte("none"))...)
+	key = append(key, kpSSHString([]byte("none"))...)
+	key = append(key, kpSSHString(nil)...)
+	key = append(key, 0, 0, 0, 1)
+	key = append(key, kpSSHString(blob)...)
+	key = append(key, kpSSHString(body)...)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: key})),
+		"ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
 }
 
-func keypairShowCols(d M, hidePub, hidePriv bool) any {
-	hidden := []string{"links", "location"}
-	if hidePub {
-		hidden = append(hidden, "public_key")
-	}
-	if hidePriv {
-		hidden = append(hidden, "private_key")
-	}
-	return app.SDKShow(d, nil, hidden, nil)
-}
-
-func keypairUser(c *app.Ctx) (string, error) {
-	if !c.Args.Truthy("user") {
-		return "", nil
-	}
-	if !c.SupportsMV(svc, "2.10") {
-		return "", app.Errorf("--os-compute-api-version 2.10 or greater is required to support the --user option")
-	}
-	return findUserID(c, c.Args.Str("user"), c.Args.Str("user_domain"))
-}
-
-func keypairCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	body := M{"name": a.Str("name")}
-	var generatedPriv string
-	if a.Truthy("public_key") {
-		data, err := os.ReadFile(expandUser(a.Str("public_key")))
+func kpCreate(c *cli.Ctx) error {
+	body := M{"name": c.Arg("name")}
+	var priv string
+	if f := c.Str("public-key"); f != "" {
+		data, err := os.ReadFile(kpExpand(f))
 		if err != nil {
-			return nil, app.Errorf("Key file %s not found: %s", a.Str("public_key"), err)
+			return err
 		}
 		body["public_key"] = string(data)
 	} else {
-		priv, pub := generateKeypair()
+		var pub string
+		priv, pub = kpGenerate()
 		body["public_key"] = pub
-		generatedPriv = priv
-		if a.Truthy("private_key") {
-			if err := os.WriteFile(expandUser(a.Str("private_key")), []byte(priv), 0o600); err != nil {
-				return nil, app.Errorf("Key file %s can not be saved: %s", a.Str("private_key"), err)
-			}
+	}
+	if c.Has("type") {
+		if err := c.RequireMV(svc, "2.2", "--type"); err != nil {
+			return err
 		}
+		body["type"] = c.Str("type")
 	}
-	if a.Truthy("type") {
-		if !c.SupportsMV(svc, "2.2") {
-			return nil, app.Errorf("--os-compute-api-version 2.2 or greater is required to support the --type option")
+	q, err := kpUserQuery(c)
+	if err != nil {
+		return err
+	}
+	if q != nil {
+		body["user_id"] = q.Get("user_id")
+	}
+	m, err := c.Post(svc, "/os-keypairs", M{"keypair": body})
+	if err != nil {
+		return err
+	}
+	if f := c.Str("private-key"); f != "" {
+		if err := os.WriteFile(kpExpand(f), []byte(priv), 0o600); err != nil {
+			return err
 		}
-		body["type"] = a.Str("type")
+	} else if priv != "" {
+		fmt.Fprint(c.Out, priv)
+		return nil
 	}
-	uid, err := keypairUser(c)
-	if err != nil {
-		return nil, err
-	}
-	if uid != "" {
-		body["user_id"] = uid
-	}
-	o, err := c.PostKey(svc, "/os-keypairs", "keypair", M{"keypair": body})
-	if err != nil {
-		return nil, err
-	}
-	if a.Truthy("public_key") || a.Truthy("private_key") {
-		d := app.SDK("compute.Keypair", o)
-		d["id"] = d["name"]
-		return keypairShowCols(d, true, true), nil
-	}
-	fmt.Fprint(c.Out, generatedPriv)
-	return &output.ShowOne{}, nil
+	kp := cli.Sub(m, "keypair")
+	delete(kp, "public_key")
+	delete(kp, "private_key")
+	return c.PrintObj(kp)
 }
 
-func keypairDelete(c *app.Ctx) (any, error) {
-	uid, err := keypairUser(c)
+func kpDelete(c *cli.Ctx) error {
+	q, err := kpUserQuery(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	q := cloud.Q("user_id", uid)
-	return nil, deleteLoop(c, c.Args.List("name"), "Failed to delete key with name '%s': %s", "%d of %d keys failed to delete.", func(n string) error {
-		_, err := c.Request(svc, "DELETE", "/os-keypairs/"+n, nil, q, nil)
+	return c.Each(c.Args("name"), "keypair", func(name string) error {
+		_, err := c.Do(svc, cloud.Req{Method: "DELETE", URL: kpPath(name), Query: q})
 		return err
 	})
 }
 
-func keypairList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	for _, k := range []string{"marker", "limit"} {
-		if a.Truthy(k) {
-			if !c.SupportsMV(svc, "2.35") {
-				return nil, app.Errorf("--os-compute-api-version 2.35 or greater is required to support the --%s option", k)
-			}
-			q.Set(k, a.Str(k))
-		}
+func kpList(c *cli.Ctx) error {
+	if err := xtraMV(c, "2.35", "limit", "marker"); err != nil {
+		return err
 	}
-	var data []M
-	switch {
-	case a.Truthy("project"):
-		if !c.SupportsMV(svc, "2.10") {
-			return nil, app.Errorf("--os-compute-api-version 2.10 or greater is required to support the --project option")
-		}
-		if a.Truthy("marker") {
-			return nil, app.Errorf("--project is not compatible with --marker")
-		}
-		pid, err := findProjectID(c, a.Str("project"), a.Str("project_domain"))
-		if err != nil {
-			return nil, err
-		}
-		ras, err := c.List("identity", "/role_assignments", "role_assignments", url.Values{"scope.project.id": {pid}})
-		if err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		for _, ra := range ras {
-			u, ok := ra["user"].(M)
-			if !ok || seen[app.Str(u["id"])] {
-				continue
-			}
-			seen[app.Str(u["id"])] = true
-			q.Set("user_id", app.Str(u["id"]))
-			d, err := c.List(svc, "/os-keypairs", "keypairs", q)
-			if err != nil {
-				return nil, err
-			}
-			data = append(data, d...)
-		}
-	default:
-		uid, err := keypairUser(c)
-		if err != nil {
-			return nil, err
-		}
-		if uid != "" {
-			q.Set("user_id", uid)
-		}
-		if data, err = c.List(svc, "/os-keypairs", "keypairs", q); err != nil {
-			return nil, err
-		}
-	}
-	var objs []M
-	for _, k := range data {
-		if kp, ok := k["keypair"].(M); ok {
-			objs = append(objs, app.SDK("compute.Keypair", kp))
-		} else {
-			objs = append(objs, app.SDK("compute.Keypair", k))
-		}
-	}
-	cols := []app.Col{{Header: "Name", Key: "name"}, {Header: "Fingerprint", Key: "fingerprint"}}
-	if c.SupportsMV(svc, "2.2") {
-		cols = append(cols, app.Col{Header: "Type", Key: "type"})
-	}
-	return app.MakeListNone(objs, cols), nil
-}
-
-func keypairShow(c *app.Ctx) (any, error) {
-	uid, err := keypairUser(c)
+	q, err := kpUserQuery(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	f := app.Finder{Svc: svc, Path: "/os-keypairs", Key: "keypair", ListKey: "keypairs", Resource: "Keypair", NoNameFilter: true}
-	if uid != "" {
-		f.GetQuery = url.Values{"user_id": {uid}}
-		f.Query = f.GetQuery
+	if q == nil {
+		q = url.Values{}
 	}
-	o, err := c.Find(f, c.Args.Str("name"))
-	if err != nil {
-		return nil, err
-	}
-	if kp, ok := o["keypair"].(M); ok {
-		o = kp
-	}
-	d := app.SDK("compute.Keypair", o)
-	d["id"] = d["name"]
-	if c.Args.Bool("public_key") {
-		fmt.Fprint(c.Out, app.Str(d["public_key"]))
-		return &output.ShowOne{}, nil
-	}
-	return keypairShowCols(d, true, false), nil
-}
-
-// ---------------- aggregates ----------------
-
-var aggFmt = map[string]func(any) any{"hosts": app.FList, "metadata": app.FDict, "Hosts": app.FList, "Metadata": app.FDict}
-
-func aggregateShowCols(o M) any {
-	return app.SDKShow(app.SDK("compute.Aggregate", o), map[string]string{"metadata": "properties"}, []string{"links", "location"}, aggFmt)
-}
-
-func findAggregate(c *app.Ctx, name string) (M, error) { return c.Find(fAggregate, name) }
-
-func aggregateHost(c *app.Ctx, action string) (any, error) {
-	ag, err := findAggregate(c, c.Args.Str("aggregate"))
-	if err != nil {
-		return nil, err
-	}
-	o, err := c.Action(svc, "/os-aggregates/"+app.Str(ag["id"])+"/action", M{action: M{"host": c.Args.Str("host")}})
-	if err != nil {
-		return nil, err
-	}
-	o, _ = o["aggregate"].(M)
-	return aggregateShowCols(o), nil
-}
-
-func aggregateCacheImage(c *app.Ctx) (any, error) {
-	if !c.SupportsMV(svc, "2.81") {
-		return nil, app.Errorf("This operation requires server support for API microversion 2.81")
-	}
-	ag, err := findAggregate(c, c.Args.Str("aggregate"))
-	if err != nil {
-		return nil, err
-	}
-	var imgs []any
-	for _, i := range c.Args.List("image") {
-		im, err := c.Find(app.Finder{Svc: "image", Path: "/images", ListKey: "images", Resource: "Image"}, i)
-		if err != nil {
-			return nil, err
+	for _, k := range []string{"limit", "marker"} {
+		if c.Has(k) {
+			q.Set(k, c.Str(k))
 		}
-		imgs = append(imgs, M{"id": im["id"]})
 	}
-	_, err = c.Action(svc, "/os-aggregates/"+app.Str(ag["id"])+"/images", M{"cache": imgs})
-	return nil, err
-}
-
-func aggregateCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	body := M{"name": a.Str("name")}
-	if a.Truthy("zone") {
-		body["availability_zone"] = a.Str("zone")
+	get := c.GetAll
+	if c.Has("limit") {
+		get = c.GetPage
 	}
-	o, err := c.PostKey(svc, "/os-aggregates", "aggregate", M{"aggregate": body})
-	if err != nil {
-		return nil, err
-	}
-	if p := a.Dict("properties"); len(p) > 0 {
-		r, err := c.Action(svc, "/os-aggregates/"+app.Str(o["id"])+"/action", M{"set_metadata": M{"metadata": p}})
-		if err != nil {
-			return nil, err
+	users := []string{q.Get("user_id")}
+	if c.Has("project") {
+		if err := c.RequireMV(svc, "2.10", "--project"); err != nil {
+			return err
 		}
-		o, _ = r["aggregate"].(M)
-	}
-	return aggregateShowCols(o), nil
-}
-
-func aggregateDelete(c *app.Ctx) (any, error) {
-	return nil, deleteLoop(c, c.Args.List("aggregate"), "Failed to delete aggregate with name or ID '%s': %s", "%d of %d aggregates failed to delete.", func(n string) error {
-		ag, err := findAggregate(c, n)
+		pid, err := c.ProjectFlag("project")
 		if err != nil {
 			return err
 		}
-		return c.Delete(svc, "/os-aggregates/"+app.Str(ag["id"]))
+		ras, err := c.GetAll("identity", "/role_assignments", "role_assignments", url.Values{"scope.project.id": {pid}})
+		if err != nil {
+			return err
+		}
+		users = nil
+		seen := map[string]bool{}
+		for _, ra := range ras {
+			if u := cli.S(cli.Dig(ra, "user", "id")); u != "" && !seen[u] {
+				seen[u] = true
+				users = append(users, u)
+			}
+		}
+	}
+	var items []M
+	for _, u := range users {
+		if u != "" {
+			q.Set("user_id", u)
+		}
+		page, err := get(svc, "/os-keypairs", "keypairs", q)
+		if err != nil {
+			return err
+		}
+		for _, k := range page {
+			items = append(items, cli.Sub(k, "keypair"))
+		}
+	}
+	cols := cli.Cols("Name", "name", "Fingerprint", "fingerprint")
+	if c.MVAtLeast(svc, "2.2") {
+		cols = append(cols, cli.Cols("Type", "type")...)
+	}
+	return c.PrintList(items, cols)
+}
+
+func kpShow(c *cli.Ctx) error {
+	q, err := kpUserQuery(c)
+	if err != nil {
+		return err
+	}
+	m, err := c.Get(svc, kpPath(c.Arg("name")), q)
+	if err != nil {
+		return err
+	}
+	kp := cli.Sub(m, "keypair")
+	if c.Bool("public-key") {
+		fmt.Fprintln(c.Out, strings.TrimRight(cli.S(kp["public_key"]), "\n"))
+		return nil
+	}
+	delete(kp, "public_key")
+	return c.PrintObj(kp)
+}
+
+func aggIsID(ref string) bool {
+	_, err := strconv.ParseUint(ref, 10, 64)
+	return err == nil
+}
+
+func aggFind(c *cli.Ctx, ref string) (M, error) {
+	if aggIsID(ref) {
+		return c.GetRes(resAggregate, ref)
+	}
+	items, err := c.GetAll(svc, "/os-aggregates", "aggregates", nil)
+	if err != nil {
+		return nil, err
+	}
+	var found []M
+	for _, a := range items {
+		if cli.S(a["name"]) == ref || cli.S(a["uuid"]) == ref {
+			found = append(found, a)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, &cli.NotFoundError{What: "aggregate", Ref: ref}
+	case 1:
+		return found[0], nil
+	}
+	return nil, cli.Errorf("%d aggregates are named %q, use an ID", len(found), ref)
+}
+
+func aggID(c *cli.Ctx, ref string) (string, error) {
+	if aggIsID(ref) {
+		return ref, nil
+	}
+	a, err := aggFind(c, ref)
+	if err != nil {
+		return "", err
+	}
+	return cli.S(a["id"]), nil
+}
+
+func aggAction(c *cli.Ctx, id, action string, arg M) (M, error) {
+	m, err := c.Post(svc, "/os-aggregates/"+id+"/action", M{action: arg})
+	if err != nil {
+		return nil, err
+	}
+	return cli.Sub(m, "aggregate"), nil
+}
+
+func aggHost(action string) func(*cli.Ctx) error {
+	return func(c *cli.Ctx) error {
+		id, err := aggID(c, c.Arg("aggregate"))
+		if err != nil {
+			return err
+		}
+		o, err := aggAction(c, id, action, M{"host": c.Arg("host")})
+		if err != nil {
+			return err
+		}
+		return c.PrintObj(o)
+	}
+}
+
+func aggCacheImage(c *cli.Ctx) error {
+	if err := c.RequireMV(svc, "2.81", "aggregate cache image"); err != nil {
+		return err
+	}
+	id, err := aggID(c, c.Arg("aggregate"))
+	if err != nil {
+		return err
+	}
+	var imgs []M
+	for _, ref := range c.Args("image") {
+		iid, err := c.FindID(resImage, ref)
+		if err != nil {
+			return err
+		}
+		imgs = append(imgs, M{"id": iid})
+	}
+	_, err = c.Post(svc, "/os-aggregates/"+id+"/images", M{"cache": imgs})
+	return err
+}
+
+func aggCreate(c *cli.Ctx) error {
+	body := M{"name": c.Arg("name")}
+	if c.Has("zone") {
+		body["availability_zone"] = c.Str("zone")
+	}
+	m, err := c.Post(svc, "/os-aggregates", M{"aggregate": body})
+	if err != nil {
+		return err
+	}
+	o := cli.Sub(m, "aggregate")
+	if p := c.KVAny("property"); p != nil {
+		if o, err = aggAction(c, cli.S(o["id"]), "set_metadata", M{"metadata": p}); err != nil {
+			return err
+		}
+	}
+	return c.PrintObj(o)
+}
+
+func aggDelete(c *cli.Ctx) error {
+	return c.Each(c.Args("aggregate"), "aggregate", func(ref string) error {
+		id, err := aggID(c, ref)
+		if err != nil {
+			return err
+		}
+		return c.Delete(svc, "/os-aggregates/"+id)
 	})
 }
 
-func aggregateList(c *app.Ctx) (any, error) {
-	data, err := c.List(svc, "/os-aggregates", "aggregates", nil)
+func aggList(c *cli.Ctx) error {
+	items, err := c.GetAll(svc, "/os-aggregates", "aggregates", nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	data = app.SDKList("compute.Aggregate", data)
-	var cols []app.Col
-	if c.SupportsMV(svc, "2.41") {
-		cols = []app.Col{{Header: "ID", Key: "id"}, {Header: "UUID", Key: "uuid"}}
-	} else {
-		cols = []app.Col{{Header: "ID", Key: "id"}}
+	cols := cli.Cols("ID", "id")
+	if c.MVAtLeast(svc, "2.41") {
+		cols = append(cols, cli.Cols("UUID", "uuid")...)
 	}
-	cols = append(cols, app.Col{Header: "Name", Key: "name"}, app.Col{Header: "Availability Zone", Key: "availability_zone"})
-	if c.Args.Bool("long") {
-		for _, ag := range data {
-			if m, ok := ag["metadata"].(M); ok {
-				delete(m, "availability_zone")
+	cols = append(cols, cli.Cols("Name", "name", "Availability Zone", "availability_zone")...)
+	if c.Bool("long") {
+		props := cli.Col{Title: "Properties", Key: "metadata", Fmt: func(v any, _ M) any {
+			m, _ := v.(M)
+			out := M{}
+			for k, x := range m {
+				if k != "availability_zone" {
+					out[k] = x
+				}
 			}
-		}
-		cols = append(cols, app.Col{Header: "Properties", Key: "metadata", Fmt: app.FDict}, app.Col{Header: "Hosts", Key: "hosts", Fmt: app.FList})
+			return out
+		}}
+		cols = append(cols, props, cli.Col{Title: "Hosts", Key: "hosts"})
 	}
-	return app.MakeListNone(data, cols), nil
+	return c.PrintList(items, cols)
 }
 
-func aggregateSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	ag, err := findAggregate(c, a.Str("aggregate"))
-	if err != nil {
-		return nil, err
+func aggSet(c *cli.Ctx) error {
+	ref := c.Arg("aggregate")
+	var agg M
+	id := ref
+	if c.Bool("no-property") || !aggIsID(ref) {
+		var err error
+		if agg, err = aggFind(c, ref); err != nil {
+			return err
+		}
+		id = cli.S(agg["id"])
 	}
-	id := app.Str(ag["id"])
 	body := M{}
-	if a.Truthy("name") {
-		body["name"] = a.Str("name")
+	if c.Has("name") {
+		body["name"] = c.Str("name")
 	}
-	if a.Truthy("zone") {
-		body["availability_zone"] = a.Str("zone")
+	if c.Has("zone") {
+		body["availability_zone"] = c.Str("zone")
 	}
 	if len(body) > 0 {
 		if _, err := c.Put(svc, "/os-aggregates/"+id, M{"aggregate": body}); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	props := M{}
-	if a.Bool("no_property") {
-		for k := range app.ToMapAny(ag["metadata"]) {
+	meta := M{}
+	if c.Bool("no-property") {
+		for k := range cli.Sub(agg, "metadata") {
 			if k != "availability_zone" {
-				props[k] = nil
+				meta[k] = nil
 			}
 		}
 	}
-	for k, v := range a.Dict("properties") {
-		props[k] = v
+	for k, v := range c.KVAny("property") {
+		meta[k] = v
 	}
-	if len(props) > 0 {
-		_, err = c.Action(svc, "/os-aggregates/"+id+"/action", M{"set_metadata": M{"metadata": props}})
+	if len(meta) == 0 {
+		return nil
 	}
-	return nil, err
+	_, err := aggAction(c, id, "set_metadata", M{"metadata": meta})
+	return err
 }
 
-func aggregateShow(c *app.Ctx) (any, error) {
-	ag, err := findAggregate(c, c.Args.Str("aggregate"))
+func aggUnset(c *cli.Ctx) error {
+	keys := c.List("property")
+	if len(keys) == 0 {
+		return nil
+	}
+	id, err := aggID(c, c.Arg("aggregate"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if m, ok := ag["metadata"].(M); ok {
-		delete(m, "availability_zone")
+	meta := M{}
+	for _, k := range keys {
+		meta[k] = nil
 	}
-	return aggregateShowCols(ag), nil
-}
-
-func aggregateUnset(c *app.Ctx) (any, error) {
-	ag, err := findAggregate(c, c.Args.Str("aggregate"))
-	if err != nil {
-		return nil, err
-	}
-	props := M{}
-	for _, k := range c.Args.List("properties") {
-		props[k] = nil
-	}
-	if len(props) == 0 {
-		return nil, nil
-	}
-	_, err = c.Action(svc, "/os-aggregates/"+app.Str(ag["id"])+"/action", M{"set_metadata": M{"metadata": props}})
-	return nil, err
+	_, err = aggAction(c, id, "set_metadata", M{"metadata": meta})
+	return err
 }

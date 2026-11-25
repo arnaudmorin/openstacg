@@ -1,444 +1,478 @@
-// Package common implements the cross-service commands (quota, limits,
-// availability zones, extensions, versions, configuration, ...).
+// Package common implements the cross-service commands: availability zones,
+// quotas, limits, extensions, versions, configuration and command list.
 package common
 
 import (
 	"fmt"
 	"net/url"
-	"runtime"
 	"sort"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
-	"gopenstackclient/internal/output"
-	"gopenstackclient/internal/spec"
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
-type M = app.M
+type M = cli.M
 
 func init() {
-	app.RegisterNoAuth("command list", commandList)
-	app.RegisterNoAuth("module list", moduleList)
-	app.RegisterNoAuth("configuration show", configurationShow)
-	r := app.Register
-	r("availability zone list", azList)
-	r("extension list", extensionList)
-	r("extension show", extensionShow)
-	r("limits show", limitsShow)
-	r("versions show", versionsShow)
+	cli.Register("common",
+		cli.Cmd{
+			Name: "availability zone list", Help: "List availability zones", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("compute", "List compute availability zones"),
+				cli.Bool("network", "List network availability zones"),
+				cli.Bool("volume", "List volume availability zones"),
+				cli.Bool("long", "List more fields"),
+			},
+			Run: azList,
+		},
+		cli.Cmd{
+			Name: "extension list", Help: "List API extensions", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("compute", "List Compute API extensions"),
+				cli.Bool("identity", "List Identity API extensions"),
+				cli.Bool("network", "List Network API extensions"),
+				cli.Bool("volume", "List Block Storage API extensions"),
+				cli.Bool("long", "List more fields"),
+			},
+			Run: extensionList,
+		},
+		cli.Cmd{
+			Name: "extension show", Help: "Show a Network API extension", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("extension", "Extension (alias or name)")},
+			Run:  extensionShow,
+		},
+		cli.Cmd{
+			Name: "limits show", Help: "Show compute and block storage limits", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("absolute", "Show absolute limits"),
+				cli.Bool("rate", "Show rate limits (block storage rate-limit middleware only)"),
+				cli.Bool("reserved", "Include reservations count (with --absolute)"),
+				cli.Str("project", "Show limits of this project (name or ID, with --absolute)"),
+				cli.Str("domain", "Domain the project belongs to (name or ID)"),
+			},
+			Excl: [][]string{{"absolute", "rate"}},
+			Run:  limitsShow,
+		},
+		cli.Cmd{
+			Name: "versions show", Help: "Show the API versions of the catalog services", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("all-interfaces", "Show all interfaces"),
+				cli.Str("interface", "Interface to show").Def("public"),
+				cli.Str("region-name", "Region to show"),
+				cli.Str("service", "Service type to show"),
+				cli.Str("status", "Version status to show, e.g. CURRENT, SUPPORTED, DEPRECATED"),
+			},
+			Excl: [][]string{{"all-interfaces", "interface"}},
+			Run:  versionsShow,
+		},
+		cli.Cmd{
+			Name: "configuration show", Help: "Show the resolved configuration", Out: cli.OutShow, NoAuth: true,
+			Flags: []cli.Flag{
+				cli.Bool("mask", "Mask secrets (default)"),
+				cli.Bool("unmask", "Show secrets in clear text"),
+			},
+			Excl: [][]string{{"mask", "unmask"}},
+			Run:  configurationShow,
+		},
+		cli.Cmd{
+			Name: "command list", Help: "List the available commands", Out: cli.OutList, NoAuth: true,
+			Flags: []cli.Flag{cli.Str("group", "Only show command groups containing this text")},
+			Run:   commandList,
+		},
+	)
+	registerQuota()
 }
 
-func endpointEnabled(c *app.Ctx, svc string) bool {
-	_, err := c.S().Endpoint(svc)
+func hasEndpoint(c *cli.Ctx, svc string) bool {
+	_, err := c.Endpoint(svc)
 	return err == nil
 }
 
-// ---------------- command list / module list ----------------
-
-func commandList(c *app.Ctx) (any, error) {
-	groups := map[string][]string{}
-	for _, cmd := range c.App.Commands() {
-		if cmd.Group == "" {
-			continue
+func services(c *cli.Ctx, svcs ...string) []string {
+	var out []string
+	for _, s := range svcs {
+		if c.Bool(s) {
+			out = append(out, s)
 		}
-		g := "openstack." + cmd.Group
-		groups[g] = append(groups[g], cmd.Name)
 	}
-	names := make([]string, 0, len(groups))
-	for g := range groups {
-		names = append(names, g)
+	if len(out) > 0 {
+		return out
 	}
-	sort.Strings(names)
-	l := app.MakeList(nil, []app.Col{{Header: "Command Group"}, {Header: "Commands"}})
-	for _, g := range names {
-		if c.Args.Truthy("group") && !strings.Contains(g, c.Args.Str("group")) {
-			continue
+	for _, s := range svcs {
+		if hasEndpoint(c, s) {
+			out = append(out, s)
 		}
-		cmds := groups[g]
-		sort.Strings(cmds)
-		var v any
-		if c.Args.Str("formatter") == "table" {
-			v = strings.Join(cmds, "\n")
-		} else {
-			var l []any
-			for _, x := range cmds {
-				l = append(l, x)
-			}
-			v = l
-		}
-		l.Rows = append(l.Rows, []any{g, v})
 	}
-	return l, nil
+	return out
 }
 
-func moduleList(c *app.Ctx) (any, error) {
-	data := map[string]any{"openstackclient": app.Version}
-	if c.Args.Bool("all") {
-		data["go"] = strings.TrimPrefix(runtime.Version(), "go")
+func zoneStatus(z M) string {
+	if cli.Truthy(cli.Dig(z, "zoneState", "available")) {
+		return "available"
 	}
-	return app.ShowMap(data), nil
+	return "not available"
 }
 
-// ---------------- configuration ----------------
-
-func configurationShow(c *app.Ctx) (any, error) {
-	cfg, err := c.App.Config()
-	if err != nil {
-		return nil, err
-	}
-	info := map[string]any{}
-	for k, v := range cfg.Extra {
-		if k == "auth" || k == "profile" {
-			continue
-		}
-		info[k] = v
-	}
-	info["auth_type"] = cfg.AuthType
-	if cfg.RegionName != "" {
-		info["region_name"] = cfg.RegionName
-	}
-	info["interface"] = cfg.Interface
-	info["verify"] = cfg.Verify
-	if cfg.CACert != "" {
-		info["cacert"] = cfg.CACert
-	}
-	defaults := map[string]string{"identity": "3", "compute": "2.1", "image": "2", "network": "2.0", "object": "1", "volume": "3"}
-	for svc, d := range defaults {
-		v := cfg.APIVersions[svc]
-		if v == "" {
-			v = d
-		}
-		key := svc + "_api_version"
-		if svc == "object" {
-			key = "object_store_api_version"
-		}
-		info[key] = v
-	}
-	if cfg.Name != "" {
-		info["cloud"] = cfg.Name
-	}
-	secret := map[string]bool{"password": true, "token": true, "application_credential_secret": true, "client_secret": true, "passcode": true, "access_token": true}
-	mask := c.Args.Bool("mask")
-	for k, v := range cfg.Auth {
-		if mask && secret[strings.ToLower(k)] {
-			info["auth."+k] = "<redacted>"
-		} else {
-			info["auth."+k] = v
-		}
-	}
-	return app.ShowMap(info), nil
-}
-
-// ---------------- availability zones ----------------
-
-func azList(c *app.Ctx) (any, error) {
-	a := c.Args
-	long := a.Bool("long")
-	all := !a.Bool("compute") && !a.Bool("volume") && !a.Bool("network")
+func azList(c *cli.Ctx) error {
+	long := c.Bool("long")
+	explicit := c.Bool("compute") || c.Bool("volume") || c.Bool("network")
 	var rows []M
-	if a.Bool("compute") || all {
-		o, err := c.GetKey("compute", "/os-availability-zone/detail", "", nil)
-		if err != nil {
-			if he, ok := err.(*cloud.HTTPError); ok && he.Status == 403 {
-				o, err = c.Get("compute", "/os-availability-zone", nil)
+	for _, s := range services(c, "compute", "volume", "network") {
+		var err error
+		switch s {
+		case "compute":
+			var m M
+			if long {
+				m, err = c.Get(s, "/os-availability-zone/detail", nil)
 			}
-			if err != nil {
-				return nil, err
+			if !long || cloud.IsStatus(err, 403) {
+				m, err = c.Get(s, "/os-availability-zone", nil)
 			}
-		}
-		for _, z := range app.ToMaps(o["availabilityZoneInfo"]) {
-			st := "not available"
-			if app.Truthy(app.ToMapAny(z["zoneState"])["available"]) {
-				st = "available"
-			}
-			info := M{"zone_name": z["zoneName"], "zone_status": st}
-			if !long {
-				rows = append(rows, info)
-				continue
-			}
-			hosts := app.ToMapAny(z["hosts"])
-			if len(hosts) > 0 {
-				for _, h := range app.KeysInOrderOf(hosts) {
-					svcs := app.ToMapAny(hosts[h])
-					for _, s := range app.KeysInOrderOf(svcs) {
-						stt := app.ToMapAny(svcs[s])
-						en := "disabled"
-						if app.Truthy(stt["active"]) {
+			for _, z := range cli.Maps(m["availabilityZoneInfo"]) {
+				row := M{"zone_name": z["zoneName"], "zone_status": zoneStatus(z)}
+				hosts := cli.Sub(z, "hosts")
+				if !long || len(hosts) == 0 {
+					rows = append(rows, row)
+					continue
+				}
+				for _, h := range sortedKeys(hosts) {
+					svcs := cli.Sub(hosts, h)
+					for _, name := range sortedKeys(svcs) {
+						st := cli.Sub(svcs, name)
+						en, face := "disabled", "XXX"
+						if cli.Truthy(st["active"]) {
 							en = "enabled"
 						}
-						face := "XXX"
-						if app.Truthy(stt["available"]) {
+						if cli.Truthy(st["available"]) {
 							face = ":-)"
 						}
-						rows = append(rows, M{"zone_name": z["zoneName"], "zone_status": st, "host_name": h, "service_name": s,
-							"service_status": fmt.Sprintf("%s %s %s", en, face, output.PyStr(stt["updated_at"]))})
+						rows = append(rows, M{"zone_name": z["zoneName"], "zone_status": row["zone_status"], "host_name": h,
+							"service_name": name, "service_status": fmt.Sprintf("%s %s %s", en, face, cli.S(st["updated_at"]))})
 					}
 				}
-			} else {
-				info["host_name"], info["service_name"], info["service_status"] = "", "", ""
-				rows = append(rows, info)
 			}
-		}
-	}
-	if a.Bool("volume") || all {
-		o, err := c.Get("volume", "/os-availability-zone", nil)
-		if err != nil {
-			if a.Bool("volume") {
-				c.Warn("Availability zones list not supported by Block Storage API")
+		case "volume":
+			var m M
+			m, err = c.Get(s, "/os-availability-zone", nil)
+			for _, z := range cli.Maps(m["availabilityZoneInfo"]) {
+				rows = append(rows, M{"zone_name": z["zoneName"], "zone_status": zoneStatus(z)})
 			}
-		} else {
-			for _, z := range app.ToMaps(o["availabilityZoneInfo"]) {
-				st := "not available"
-				if app.Truthy(app.ToMapAny(z["zoneState"])["available"]) {
-					st = "available"
-				}
-				rows = append(rows, M{"zone_name": z["zoneName"], "zone_status": st})
-			}
-		}
-	}
-	if a.Bool("network") || all {
-		ext, err := c.Find(app.Finder{Svc: "network", Path: "/extensions", Key: "extension", ListKey: "extensions", Resource: "Extension", NoNameFilter: true, NameKey: "name"}, "Availability Zone")
-		if err != nil || ext == nil {
-			if a.Bool("network") {
-				c.Warn("Availability zones list not supported by Network API")
-			}
-		} else {
-			data, err := c.List("network", "/availability_zones", "availability_zones", nil)
-			if err != nil {
-				return nil, err
-			}
-			for _, z := range data {
-				st := app.Str(z["state"])
-				var stv any = z["state"]
+		case "network":
+			var items []M
+			items, err = c.GetAll(s, "/availability_zones", "availability_zones", nil)
+			for _, z := range items {
+				st := cli.S(z["state"])
 				if st == "unavailable" {
-					stv = "not available"
+					st = "not available"
 				}
-				rows = append(rows, M{"zone_name": z["name"], "zone_status": stv, "zone_resource": z["resource"]})
+				rows = append(rows, M{"zone_name": z["name"], "zone_status": st, "zone_resource": z["resource"]})
 			}
 		}
+		if err != nil {
+			if explicit && !cloud.IsStatus(err, 404) {
+				return err
+			}
+			c.Warn("cannot list %s availability zones: %v", s, err)
+		}
 	}
-	cols := []app.Col{{Header: "Zone Name"}, {Header: "Zone Status"}}
+	cols := cli.Cols("Zone Name", "zone_name", "Zone Status", "zone_status")
 	if long {
-		cols = append(cols, app.Col{Header: "Zone Resource"}, app.Col{Header: "Host Name"}, app.Col{Header: "Service Name"}, app.Col{Header: "Service Status"})
+		cols = append(cols, cli.Cols("Zone Resource", "zone_resource", "Host Name", "host_name", "Service Name", "service_name",
+			"Service Status", "service_status")...)
 	}
-	if rows == nil {
-		rows = []M{}
-	}
-	return app.MakeList(rows, cols), nil
+	return c.PrintList(rows, cols)
 }
 
-// ---------------- extensions ----------------
+func sortedKeys(m M) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
-func extensionList(c *app.Ctx) (any, error) {
-	a := c.Args
-	all := !a.Bool("identity") && !a.Bool("compute") && !a.Bool("volume") && !a.Bool("network")
-	var data []M
-	add := func(flag, svc, msg string, sdk string) {
-		if !(a.Bool(flag) || all) {
-			return
+func extensionList(c *cli.Ctx) error {
+	var svcs []string
+	for _, s := range []string{"identity", "compute", "volume", "network"} {
+		if c.Bool(s) {
+			svcs = append(svcs, s)
 		}
-		o, err := c.Get(svc, "/extensions", nil)
+	}
+	explicit := len(svcs) > 0
+	if !explicit {
+		svcs = services(c, "compute", "volume", "network")
+	}
+	var items []M
+	for _, s := range svcs {
+		m, err := c.Get(s, "/extensions", nil)
 		if err != nil {
-			c.Warn("%s", msg)
-			return
-		}
-		raw := o["extensions"]
-		if svc == "identity" {
-			raw = app.ToMapAny(raw)["values"]
-		}
-		for _, e := range app.ToMaps(raw) {
-			if sdk != "" {
-				data = append(data, app.SDK(sdk, e))
-			} else {
-				data = append(data, e)
+			if explicit {
+				c.Warn("cannot list %s extensions: %v", s, err)
 			}
+			continue
 		}
+		raw := m["extensions"]
+		if v, ok := raw.(M); ok {
+			raw = v["values"]
+		}
+		items = append(items, cli.Maps(raw)...)
 	}
-	add("identity", "identity", "Extensions list not supported by Identity API", "")
-	add("compute", "compute", "Extensions list not supported by Compute API", "compute.Extension")
-	add("volume", "volume", "Extensions list not supported by Block Storage API", "volume.Extension")
-	add("network", "network", "Failed to retrieve extensions list from Network API", "network.Extension")
-	cols := []app.Col{{Header: "Name"}, {Header: "Alias"}, {Header: "Description"}}
-	if a.Bool("long") {
-		cols = append(cols, app.Col{Header: "Namespace"}, app.Col{Header: "Updated At"}, app.Col{Header: "Links"})
+	cols := cli.Cols("Name", "name", "Alias", "alias", "Description", "description")
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Namespace", "namespace", "Updated At", "updated", "Links", "links")...)
 	}
-	if data == nil {
-		data = []M{}
-	}
-	return app.MakeList(data, cols), nil
+	return c.PrintList(items, cols)
 }
 
-func extensionShow(c *app.Ctx) (any, error) {
-	e, err := c.Find(app.Finder{Svc: "network", Path: "/extensions", Key: "extension", ListKey: "extensions", Resource: "Extension", NoNameFilter: true, NameKey: "name"}, c.Args.Str("extension"))
+func extensionShow(c *cli.Ctx) error {
+	ref := c.Arg("extension")
+	m, err := c.Get("network", "/extensions/"+url.PathEscape(ref), nil)
+	if err == nil {
+		return c.PrintObj(cli.Sub(m, "extension"))
+	}
+	if !cloud.IsNotFound(err) {
+		return err
+	}
+	e, err := c.Find(cli.Res{Svc: "network", Path: "/extensions", Key: "extension", ListKey: "extensions", Name: "extension", NoFilter: true}, ref)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d := app.SDK("network.Extension", e)
-	return app.SDKShow(d, map[string]string{"updated": "updated_at"}, []string{"id", "links", "location"}, nil), nil
+	return c.PrintObj(e)
 }
 
-// ---------------- limits ----------------
-
-func limitsShow(c *app.Ctx) (any, error) {
-	a := c.Args
-	var pid string
-	if a.IsSet("project") {
-		q := url.Values{}
-		if a.IsSet("domain") {
-			d, err := c.Find(app.Finder{Svc: "identity", Path: "/domains", Key: "domain", ListKey: "domains", Resource: "domain", OSCStyle: true, NameFilter: "name"}, a.Str("domain"))
-			if err != nil {
-				return nil, err
-			}
-			q.Set("domain_id", app.Str(d["id"]))
-		}
-		p, err := c.Find(app.Finder{Svc: "identity", Path: "/projects", Key: "project", ListKey: "projects", Resource: "project", OSCStyle: true, NameFilter: "name", Query: q}, a.Str("project"))
-		if err != nil {
-			return nil, err
-		}
-		pid = app.Str(p["id"])
+func limitsShow(c *cli.Ctx) error {
+	if !c.Bool("absolute") && !c.Bool("rate") {
+		return cli.Errorf("one of --absolute or --rate is required")
 	}
-	var compute, volume M
-	if endpointEnabled(c, "compute") {
-		q := url.Values{"reserved": {app.PyBool(a.Bool("is_reserved"))}}
+	pid, err := c.ProjectID(c.Str("project"), c.Str("domain"))
+	if err != nil {
+		return err
+	}
+	if c.Bool("rate") {
+		if !hasEndpoint(c, "volume") {
+			return c.PrintList(nil, rateCols)
+		}
+		m, err := c.Get("volume", "/limits", nil)
+		if err != nil {
+			return err
+		}
+		var rows []M
+		for _, rl := range cli.Maps(cli.Dig(m, "limits", "rate")) {
+			for _, x := range cli.Maps(rl["limit"]) {
+				x["uri"] = rl["uri"]
+				if x["next-available"] == nil {
+					x["next-available"] = x["next_available"]
+				}
+				rows = append(rows, x)
+			}
+		}
+		return c.PrintList(rows, rateCols)
+	}
+	var rows []M
+	if hasEndpoint(c, "compute") {
+		q := url.Values{}
+		if c.Bool("reserved") {
+			if c.MVAtLeast("compute", "2.57") {
+				c.UseMV("compute", "2.56")
+			}
+			q.Set("reserved", "1")
+		}
 		if pid != "" {
 			q.Set("tenant_id", pid)
 		}
-		o, err := c.GetKey("compute", "/limits", "limits", q)
+		m, err := c.Get("compute", "/limits", q)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		compute = o
+		rows = append(rows, pairs(cli.Sub(cli.Sub(m, "limits"), "absolute"))...)
 	}
-	if endpointEnabled(c, "volume") {
+	if hasEndpoint(c, "volume") {
 		q := url.Values{}
 		if pid != "" {
+			if !c.MVAtLeast("volume", "3.39") {
+				return c.RequireMV("volume", "3.39", "--project")
+			}
 			q.Set("project_id", pid)
 		}
-		o, err := c.GetKey("volume", "/limits", "limits", q)
+		m, err := c.Get("volume", "/limits", q)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		volume = o
+		rows = append(rows, pairs(cli.Sub(cli.Sub(m, "limits"), "absolute"))...)
 	}
-	if a.Bool("is_absolute") {
-		info := map[string]any{}
-		absolute := func(res string, l M) {
-			if l == nil {
-				return
-			}
-			for k, v := range app.SDKAka(res, app.SDK(res, app.ToMapAny(l["absolute"]))) {
-				if k != "id" && k != "name" && k != "location" {
-					info[k] = v
-				}
-			}
-		}
-		absolute("compute.AbsoluteLimits", compute)
-		absolute("volume.AbsoluteLimit", volume)
-		l := app.MakeList(nil, []app.Col{{Header: "Name"}, {Header: "Value"}})
-		for _, k := range output.SortedKeys(info) {
-			l.Rows = append(l.Rows, []any{k, info[k]})
-		}
-		return l, nil
-	}
-	l := app.MakeList(nil, []app.Col{{Header: "Verb"}, {Header: "URI"}, {Header: "Value"}, {Header: "Remain"}, {Header: "Unit"}, {Header: "Next Available"}})
-	for _, lim := range []M{compute, volume} {
-		if lim == nil {
-			continue
-		}
-		for _, rl := range app.ToMaps(lim["rate"]) {
-			for _, x := range app.ToMaps(rl["limit"]) {
-				next := x["next-available"]
-				if !app.Truthy(next) {
-					next = x["next_available"]
-				}
-				l.Rows = append(l.Rows, []any{x["verb"], rl["uri"], x["value"], x["remaining"], x["unit"], next})
-			}
-		}
-	}
-	return l, nil
+	return c.PrintList(rows, cli.Cols("Name", "name", "Value", "value"))
 }
 
-// ---------------- versions ----------------
+var rateCols = cli.Cols("Verb", "verb", "URI", "uri", "Value", "value", "Remain", "remaining", "Unit", "unit", "Next Available", "next-available")
 
-var statusMap = map[string]string{"stable": "CURRENT", "current": "CURRENT", "supported": "SUPPORTED", "deprecated": "DEPRECATED", "experimental": "EXPERIMENTAL"}
+func pairs(m M) []M {
+	out := make([]M, 0, len(m))
+	for _, k := range sortedKeys(m) {
+		out = append(out, M{"name": k, "value": m[k]})
+	}
+	return out
+}
 
-func versionsShow(c *app.Ctx) (any, error) {
-	a := c.Args
-	s := c.S()
-	iface := a.Str("interface")
-	if a.Bool("is_all_interfaces") {
+var serviceAliases = map[string][]string{
+	"volume":        {"block-storage", "volumev3", "volumev2", "block-store"},
+	"block-storage": {"volume", "volumev3", "volumev2", "block-store"},
+	"object-store":  {"object", "swift"},
+	"image":         {"glance"}, "compute": {"nova"}, "network": {"neutron"}, "identity": {"keystone"}, "placement": {"placement"},
+}
+
+func versionsShow(c *cli.Ctx) error {
+	s, err := c.Session()
+	if err != nil {
+		return err
+	}
+	iface := c.Str("interface")
+	if c.Bool("all-interfaces") {
 		iface = ""
 	}
-	want := strings.ToUpper(a.Str("status"))
-	l := app.MakeList(nil, []app.Col{{Header: "Region Name"}, {Header: "Service Type"}, {Header: "Version"}, {Header: "Status"}, {Header: "Endpoint"}, {Header: "Min Microversion"}, {Header: "Max Microversion"}})
-	verRe := strings.NewReplacer("v", "")
-	for _, e := range app.ToMaps(s.Catalog) {
-		st := app.Str(e["type"])
-		if a.Truthy("service") && a.Str("service") != st {
+	want := strings.ToUpper(c.Str("status"))
+	svcOK := func(t string) bool {
+		w := c.Str("service")
+		if w == "" || w == t {
+			return true
+		}
+		for _, a := range serviceAliases[w] {
+			if a == t {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[string][]M{}
+	var rows []M
+	for _, e := range cli.Maps(s.Catalog()) {
+		st := cli.S(e["type"])
+		if !svcOK(st) {
 			continue
 		}
-		for _, ep := range app.ToMaps(e["endpoints"]) {
-			if iface != "" && app.Str(ep["interface"]) != iface {
+		for _, ep := range cli.Maps(e["endpoints"]) {
+			region := cli.S(ep["region_id"])
+			if region == "" {
+				region = cli.S(ep["region"])
+			}
+			if (iface != "" && cli.S(ep["interface"]) != iface) || (c.Has("region-name") && c.Str("region-name") != region) {
 				continue
 			}
-			region := app.Str(ep["region_id"])
-			if a.Truthy("region_name") && a.Str("region_name") != region {
-				continue
-			}
-			u := app.Str(ep["url"])
-			r, err := s.Do(cloud.Req{Method: "GET", URL: unversioned(u), OK: []int{200, 300}})
-			if err != nil {
-				continue
-			}
-			m, _ := r.JSON()
-			var vals []M
-			switch vs := m["versions"].(type) {
-			case M:
-				vals = app.ToMaps(vs["values"])
-			case []any:
-				vals = app.ToMaps(vs)
-			}
-			if v, ok := m["version"].(M); ok {
-				vals = append(vals, v)
+			root := unversioned(cli.S(ep["url"]))
+			vals, ok := seen[root]
+			if !ok {
+				vals = discover(s, root)
+				seen[root] = vals
 			}
 			for _, v := range vals {
-				status := strings.ToUpper(app.Str(v["status"]))
-				if mm, ok := statusMap[strings.ToLower(status)]; ok {
-					status = mm
+				status := strings.ToUpper(cli.S(v["status"]))
+				if status == "STABLE" {
+					status = "CURRENT"
 				}
 				if want != "" && want != status {
 					continue
 				}
 				href := ""
-				for _, lk := range app.ToMaps(v["links"]) {
-					if lk["rel"] == "self" {
-						href = app.Str(lk["href"])
+				for _, l := range cli.Maps(v["links"]) {
+					if l["rel"] == "self" {
+						href = cli.S(l["href"])
 					}
 				}
-				id := verRe.Replace(app.Str(v["id"]))
-				var minv, maxv any
-				if x := app.Str(v["min_version"]); x != "" {
-					minv = x
-				}
-				if x := app.Str(v["version"]); x != "" {
-					maxv = x
-				}
-				l.Rows = append(l.Rows, []any{region, st, id, status, href, minv, maxv})
+				rows = append(rows, M{"region": region, "type": st, "id": strings.TrimPrefix(cli.S(v["id"]), "v"), "status": status,
+					"href": href, "min_version": v["min_version"], "version": v["version"]})
 			}
 		}
 	}
-	return l, nil
+	return c.PrintList(rows, cli.Cols("Region Name", "region", "Service Type", "type", "Version", "id", "Status", "status",
+		"Endpoint", "href", "Min Microversion", "min_version", "Max Microversion", "version"))
+}
+
+func discover(s *cloud.Session, root string) []M {
+	r, err := s.Do(cloud.Req{Method: "GET", URL: root, OK: []int{200, 300}})
+	if err != nil {
+		return nil
+	}
+	m, _ := r.JSON()
+	var vals []M
+	switch vs := m["versions"].(type) {
+	case M:
+		vals = cli.Maps(vs["values"])
+	case []any:
+		vals = cli.Maps(vs)
+	}
+	if v, ok := m["version"].(M); ok {
+		vals = append(vals, v)
+	}
+	for _, v := range vals {
+		for _, k := range []string{"min_version", "version"} {
+			if cli.S(v[k]) == "" {
+				v[k] = nil
+			}
+		}
+	}
+	return vals
 }
 
 func unversioned(u string) string {
 	parts := strings.Split(strings.TrimRight(u, "/"), "/")
 	for i, p := range parts {
-		if i > 2 && len(p) > 1 && p[0] == 'v' && (p[1] >= '0' && p[1] <= '9') {
+		if i > 2 && len(p) > 1 && p[0] == 'v' && p[1] >= '0' && p[1] <= '9' {
 			return strings.Join(parts[:i], "/") + "/"
 		}
 	}
 	return strings.TrimRight(u, "/") + "/"
 }
 
-var _ = spec.Commands
+var secretKeys = map[string]bool{"password": true, "token": true, "application_credential_secret": true, "passcode": true}
+
+func configurationShow(c *cli.Ctx) error {
+	cfg, err := c.Config()
+	if err != nil {
+		return err
+	}
+	o := M{"auth_type": cfg.AuthType, "interface": cfg.Interface, "verify": cfg.Verify}
+	for k, v := range map[string]string{"cloud": cfg.Name, "region_name": cfg.RegionName, "cacert": cfg.CACert, "cert": cfg.Cert,
+		"key": cfg.Key, "default_domain": cfg.DefaultDom} {
+		if v != "" {
+			o[k] = v
+		}
+	}
+	for k, v := range cfg.APIVersions {
+		o[k+"_api_version"] = v
+	}
+	for k, v := range cfg.Endpoints {
+		o[k+"_endpoint_override"] = v
+	}
+	for k, v := range cfg.Auth {
+		if secretKeys[k] && !c.Bool("unmask") {
+			v = "<redacted>"
+		}
+		o["auth."+k] = v
+	}
+	return c.PrintObj(o)
+}
+
+func commandList(c *cli.Ctx) error {
+	groups := map[string][]string{}
+	for _, n := range cli.Commands() {
+		g := strings.Fields(n)[0]
+		groups[g] = append(groups[g], n)
+	}
+	var rows []M
+	for _, g := range sortedKeys(toM(groups)) {
+		if w := c.Str("group"); w != "" && !strings.Contains(g, w) {
+			continue
+		}
+		rows = append(rows, M{"group": g, "commands": groups[g]})
+	}
+	return c.PrintList(rows, cli.Cols("Command Group", "group", "Commands", "commands"))
+}
+
+func toM(m map[string][]string) M {
+	out := M{}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

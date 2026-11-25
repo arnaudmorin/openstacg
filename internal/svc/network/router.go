@@ -1,605 +1,481 @@
 package network
 
 import (
-	"encoding/json"
 	"net/url"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
-func routerInfoColumn(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		return output.MarshalPyJSON(v, -1)
-	}}
-}
-
-func routesColumn(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		return output.FormatListOfDicts(toGateway(app.ToMaps(v)))
-	}}
-}
-
-var routerFmt = map[string]func(any) any{"admin_state_up": fmtAdmin, "is_admin_state_up": fmtAdmin, "external_gateway_info": routerInfoColumn,
-	"availability_zones": app.FList, "availability_zone_hints": app.FList, "routes": routesColumn, "tags": app.FList, "interfaces_info": routerInfoColumn}
-
-var resRouter = Res{SDK: "network.Router", Path: "/routers", Key: "router", ListKey: "routers", Resource: "Router", Fmt: routerFmt}
-var resNetFlavor = Res{SDK: "network.Flavor", Path: "/flavors", Key: "flavor", ListKey: "flavors", Resource: "Flavor"}
-
-func routerShow(raw M, withInterfaces bool, ifaces any) any {
-	d := app.SDK("network.Router", raw)
-	cm := map[string]string{"is_ha": "ha", "is_distributed": "distributed", "is_admin_state_up": "admin_state_up"}
-	hidden := []string{"location", "tenant_id"}
-	if withInterfaces {
-		cm["interfaces_info"] = "interfaces_info"
-		d["interfaces_info"] = ifaces
-	}
-	if d["is_ha"] == nil {
-		hidden = append(hidden, "is_ha")
-		delete(cm, "is_ha")
-	}
-	if d["is_distributed"] == nil {
-		hidden = append(hidden, "is_distributed")
-		delete(cm, "is_distributed")
-	}
-	return app.SDKShow(d, cm, hidden, routerFmt)
-}
+var rtrFlavor = res("/flavors", "flavor", "flavors", "network flavor")
 
 func init() {
-	r := app.Register
-	r("router add port", func(c *app.Ctx) (any, error) { return routerInterface(c, "add", "port") })
-	r("router add subnet", func(c *app.Ctx) (any, error) { return routerInterface(c, "add", "subnet") })
-	r("router remove port", func(c *app.Ctx) (any, error) { return routerInterface(c, "remove", "port") })
-	r("router remove subnet", func(c *app.Ctx) (any, error) { return routerInterface(c, "remove", "subnet") })
-	r("router add route", func(c *app.Ctx) (any, error) { return routerRoutes(c, "add_extraroutes") })
-	r("router remove route", func(c *app.Ctx) (any, error) { return routerRoutes(c, "remove_extraroutes") })
-	r("router add gateway", func(c *app.Ctx) (any, error) { return routerGateway(c, "add_external_gateways") })
-	r("router remove gateway", func(c *app.Ctx) (any, error) { return routerGateway(c, "remove_external_gateways") })
-	r("router create", routerCreate)
-	r("router delete", func(c *app.Ctx) (any, error) { return resRouter.SimpleDelete(c, "router", "router", "routers") })
-	r("router list", routerList)
-	r("router set", routerSet)
-	r("router show", routerShowCmd)
-	r("router unset", routerUnset)
+	router := cli.Pos("router", "Router (name or ID)")
+	gwFlags := []cli.Flag{
+		cli.List("external-gateway", "External network used as gateway (name or ID, repeatable for multiple gateways)"),
+		cli.List("fixed-ip", "Fixed IP on the external gateway (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>"),
+		cli.Bool("enable-snat", "Enable source NAT on the external gateway"),
+		cli.Bool("disable-snat", "Disable source NAT on the external gateway"),
+		cli.Bool("enable-ndp-proxy", "Enable IPv6 NDP proxy on the external gateway"),
+		cli.Bool("disable-ndp-proxy", "Disable IPv6 NDP proxy on the external gateway"),
+		cli.Str("qos-policy", "QoS policy for the gateway IPs (name or ID)"),
+		cli.Bool("enable-default-route-bfd", "Enable BFD sessions for the default routes of the gateway ports"),
+		cli.Bool("disable-default-route-bfd", "Disable BFD sessions for the default routes"),
+		cli.Bool("enable-default-route-ecmp", "Add ECMP default routes when there are several gateway ports"),
+		cli.Bool("disable-default-route-ecmp", "Add a default route for the first gateway port only"),
+	}
+	common := []cli.Flag{
+		cli.Str("description", "Router description"),
+		cli.Bool("enable", "Enable the router"),
+		cli.Bool("disable", "Disable the router"),
+		cli.Bool("distributed", "Distributed router"),
+		cli.Bool("centralized", "Centralized router"),
+		cli.Bool("ha", "Highly available router"),
+		cli.Bool("no-ha", "Legacy (non HA) router"),
+	}
+	excl := [][]string{{"enable", "disable"}, {"distributed", "centralized"}, {"ha", "no-ha"}, {"enable-snat", "disable-snat"},
+		{"enable-ndp-proxy", "disable-ndp-proxy"}, {"enable-default-route-bfd", "disable-default-route-bfd"},
+		{"enable-default-route-ecmp", "disable-default-route-ecmp"}}
+	iface := func(op, kind string) cli.Cmd {
+		r, help := resPort, map[string]string{"add": "Add a port to a router", "remove": "Remove a port from a router"}[op]
+		if kind == "subnet" {
+			r, help = resSubnet, map[string]string{"add": "Add a subnet to a router", "remove": "Remove a subnet from a router"}[op]
+		}
+		return cli.Cmd{
+			Name: "router " + op + " " + kind, Help: help,
+			Args: []cli.Arg{router, cli.Pos(kind, kind+" (name or ID)")},
+			Run: func(c *cli.Ctx) error {
+				rid, err := c.FindID(resRouter, c.Arg("router"))
+				if err != nil {
+					return err
+				}
+				id, err := c.FindID(r, c.Arg(kind))
+				if err != nil {
+					return err
+				}
+				_, err = c.Put(svc, "/routers/"+rid+"/"+op+"_router_interface", M{kind + "_id": id})
+				return err
+			},
+		}
+	}
+	routes := func(op string) cli.Cmd {
+		return cli.Cmd{
+			Name: "router " + op + " route", Help: map[string]string{"add": "Add extra static routes to a router", "remove": "Remove extra static routes from a router"}[op], Out: cli.OutShow,
+			Args:  []cli.Arg{router},
+			Flags: []cli.Flag{cli.List("route", "Static route (repeatable)").Meta("destination=<cidr>,gateway=<ip>").Req()},
+			Run: func(c *cli.Ctx) error {
+				l, err := snRoutes(c, "route")
+				if err != nil {
+					return err
+				}
+				return rtrAction(c, op+"_extraroutes", M{"routes": l})
+			},
+		}
+	}
+	gateway := func(op string) cli.Cmd {
+		return cli.Cmd{
+			Name: "router " + op + " gateway", Help: map[string]string{"add": "Add a router gateway", "remove": "Remove a router gateway"}[op], Out: cli.OutShow,
+			Args:  []cli.Arg{router, cli.Pos("network", "External network (name or ID)")},
+			Flags: []cli.Flag{cli.List("fixed-ip", "Fixed IP on the external gateway (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>")},
+			Run: func(c *cli.Ctx) error {
+				gws, err := rtrGateways(c, []string{c.Arg("network")})
+				if err != nil {
+					return err
+				}
+				return rtrAction(c, op+"_external_gateways", M{"external_gateways": gws})
+			},
+		}
+	}
+
+	cli.Register("network",
+		iface("add", "port"), iface("add", "subnet"), iface("remove", "port"), iface("remove", "subnet"),
+		routes("add"), routes("remove"), gateway("add"), gateway("remove"),
+		cli.Cmd{
+			Name: "router create", Help: "Create a router", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "New router name")},
+			Flags: join(common, gwFlags, []cli.Flag{
+				cli.List("availability-zone-hint", "Availability zone hint (repeatable)"),
+				cli.Str("flavor", "Router flavor (name or ID)"),
+			}, projectFlags, tagSetFlags("router")),
+			Excl: excl,
+			Run:  routerCreate,
+		},
+		cli.Cmd{Name: "router delete", Help: "Delete routers", Args: []cli.Arg{cli.PosMany("router", "Router (name or ID)")}, Run: del(resRouter, "router")},
+		cli.Cmd{
+			Name: "router list", Help: "List routers", Out: cli.OutList,
+			Flags: join([]cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Str("name", "Filter by name"),
+				cli.Bool("enable", "List enabled routers"),
+				cli.Bool("disable", "List disabled routers"),
+				cli.Str("agent", "List routers hosted by this L3 agent (ID)"),
+			}, projectFlags, tagFilterFlags("router")),
+			Excl: [][]string{{"enable", "disable"}},
+			Run:  routerList,
+		},
+		cli.Cmd{
+			Name: "router set", Help: "Set router properties", Args: []cli.Arg{router},
+			Flags: join([]cli.Flag{
+				cli.Str("name", "New name"),
+				cli.List("route", "Static route to add (repeatable)").Meta("destination=<cidr>,gateway=<ip>"),
+				cli.Bool("no-route", "Remove all routes (with --route: replace them)"),
+				cli.Bool("no-qos-policy", "Remove the QoS policy of the gateway IPs"),
+			}, common, gwFlags, tagSetFlags("router")),
+			Excl: append(excl, []string{"qos-policy", "no-qos-policy"}),
+			Run:  routerSet,
+		},
+		cli.Cmd{Name: "router show", Help: "Show router details", Out: cli.OutShow, Args: []cli.Arg{router}, Run: routerShow},
+		cli.Cmd{
+			Name: "router unset", Help: "Unset router properties", Args: []cli.Arg{router},
+			Flags: join([]cli.Flag{
+				cli.List("route", "Route to remove (repeatable)").Meta("destination=<cidr>,gateway=<ip>"),
+				cli.Bool("external-gateway", "Remove the external gateway"),
+				cli.Bool("qos-policy", "Remove the QoS policy of the gateway IPs"),
+			}, tagUnsetFlags("router")),
+			Excl: [][]string{{"tag", "all-tag"}},
+			Run:  routerUnset,
+		},
+	)
 }
 
-func multiGWSupported(c *app.Ctx) (bool, error) {
-	e, err := findExtension(c, "external-gateway-multihoming")
-	return e != nil, err
+func rtrAction(c *cli.Ctx, action string, body M) error {
+	id, err := c.FindID(resRouter, c.Arg("router"))
+	if err != nil {
+		return err
+	}
+	m, err := c.Put(svc, "/routers/"+id+"/"+action, M{"router": body})
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(cli.Sub(m, "router"))
 }
 
-func routerInterface(c *app.Ctx, op, kind string) (any, error) {
-	var body M
-	if kind == "port" {
-		id, err := resPort.ID(c, c.Args.Str("port"))
+// rtrGateways builds external gateway infos; fixed IPs go to the gateway on
+// their subnet's network (looked up only when there are several gateways).
+func rtrGateways(c *cli.Ctx, nets []string) ([]any, error) {
+	var gws []M
+	for _, n := range nets {
+		id, err := c.FindID(resNetwork, n)
 		if err != nil {
 			return nil, err
 		}
-		body = M{"port_id": id}
-	} else {
-		id, err := resSubnet.ID(c, c.Args.Str("subnet"))
-		if err != nil {
-			return nil, err
-		}
-		body = M{"subnet_id": id}
-	}
-	rid, err := resRouter.ID(c, c.Args.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	_, err = c.Put(svc, "/routers/"+rid+"/"+op+"_router_interface", body)
-	return nil, err
-}
-
-func routesWithNexthop(c *app.Ctx) []any {
-	out := []any{}
-	for _, r := range c.Args.DictList("routes") {
-		m := M{}
-		for k, v := range r {
-			m[k] = v
-		}
-		m["nexthop"] = m["gateway"]
-		delete(m, "gateway")
-		out = append(out, m)
-	}
-	return out
-}
-
-func routerRoutes(c *app.Ctx, action string) (any, error) {
-	routes := routesWithNexthop(c)
-	rid, err := resRouter.ID(c, c.Args.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	o, err := c.PutKey(svc, "/routers/"+rid+"/"+action, "router", M{"router": M{"routes": routes}})
-	if err != nil {
-		return nil, err
-	}
-	return routerShow(o, false, nil), nil
-}
-
-// externalGatewayAttrs mimics _get_external_gateway_attrs.
-func externalGatewayAttrs(c *app.Ctx) (M, error) {
-	a := c.Args
-	attrs := M{}
-	gws := a.List("external_gateways")
-	if len(gws) == 0 {
-		return attrs, nil
-	}
-	byNet := map[string][]M{}
-	var order []string
-	first := ""
-	for _, g := range gws {
-		nid, err := resNetwork.ID(c, g)
-		if err != nil {
-			return nil, err
-		}
-		if first == "" {
-			first = nid
-		}
-		info := M{"network_id": nid}
-		if a.Bool("disable_snat") {
-			info["enable_snat"] = false
-		}
-		if a.Bool("enable_snat") {
-			info["enable_snat"] = true
-		}
-		if a.Truthy("qos_policy") {
-			id, err := resQoSPolicy.ID(c, a.Str("qos_policy"))
-			if err != nil {
+		gw := M{"network_id": id}
+		setBool(c, gw, "enable-snat", "disable-snat", "enable_snat")
+		if c.Has("qos-policy") {
+			if gw["qos_policy_id"], err = c.FindID(resQoSPolicy, c.Str("qos-policy")); err != nil {
 				return nil, err
 			}
-			info["qos_policy_id"] = id
 		}
-		if a.Bool("no_qos_policy") {
-			info["qos_policy_id"] = nil
+		if c.Bool("no-qos-policy") {
+			gw["qos_policy_id"] = nil
 		}
-		if _, ok := byNet[nid]; !ok {
-			order = append(order, nid)
-		}
-		byNet[nid] = append(byNet[nid], info)
+		gws = append(gws, gw)
 	}
-	multi, err := multiGWSupported(c)
+	specs, err := snSpecs(c, "fixed-ip", "subnet", "ip-address")
 	if err != nil {
 		return nil, err
 	}
-	for _, spec := range a.DictList("fixed_ips") {
-		ip := M{}
-		for k, v := range spec {
-			ip[k] = v
-		}
-		netID := first
-		if s, ok := ip["subnet"]; ok && app.Truthy(s) {
-			delete(ip, "subnet")
-			sub, err := resSubnet.Find(c, app.Str(s))
-			if err != nil {
-				return nil, err
-			}
-			ip["subnet_id"] = sub["id"]
-			netID = app.Str(sub["network_id"])
-		}
-		if v, ok := ip["ip-address"]; ok && app.Truthy(v) {
+	for _, s := range specs {
+		ip, target := M{}, gws[0]
+		if v := s["ip-address"]; v != "" {
 			ip["ip_address"] = v
-			delete(ip, "ip-address")
 		}
-		if _, ok := ip["subnet_id"]; ok {
-			if _, ok := byNet[netID]; !ok {
-				return nil, app.Errorf("Subnet %s does not belong to any of the networks provided for --external-gateway.", app.Str(ip["subnet_id"]))
+		if v := s["subnet"]; v != "" {
+			sn := M{}
+			if len(gws) > 1 {
+				if sn, err = c.Find(resSubnet, v); err != nil {
+					return nil, err
+				}
+			} else if sn["id"], err = c.FindID(resSubnet, v); err != nil {
+				return nil, err
+			}
+			ip["subnet_id"] = sn["id"]
+			if net, ok := sn["network_id"]; ok {
+				target = nil
+				for _, gw := range gws {
+					if gw["network_id"] == net {
+						target = gw
+						break
+					}
+				}
+				if target == nil {
+					return nil, cli.Errorf("subnet %s is not on any --external-gateway network", v)
+				}
 			}
 		}
-		placed := false
-		for _, gw := range byNet[netID] {
-			if _, ok := gw["external_fixed_ips"]; !ok {
-				gw["external_fixed_ips"] = []any{ip}
-				placed = true
-				break
-			}
-		}
-		if !placed && len(byNet[netID]) > 0 {
-			gw := byNet[netID][0]
-			gw["external_fixed_ips"] = append(app.Slice(gw["external_fixed_ips"]), ip)
-		}
+		l, _ := target["external_fixed_ips"].([]any)
+		target["external_fixed_ips"] = append(l, ip)
 	}
-	if multi {
-		var l []any
-		for _, n := range order {
-			for _, gw := range byNet[n] {
-				l = append(l, gw)
-			}
-		}
-		attrs["external_gateways"] = l
-	} else {
-		attrs["external_gateway_info"] = byNet[first][0]
+	out := make([]any, len(gws))
+	for i, gw := range gws {
+		out[i] = gw
 	}
-	return attrs, nil
+	return out, nil
 }
 
-func routerAttrs(c *app.Ctx) (M, error) {
-	a := c.Args
+func routerAttrs(c *cli.Ctx) (M, []any, error) {
 	attrs := M{}
-	setIfNotNone(c, attrs, "name", "name")
-	if a.Bool("enable") {
-		attrs["admin_state_up"] = true
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "description", "description")
+	setBool(c, attrs, "enable", "disable", "admin_state_up")
+	setBool(c, attrs, "distributed", "centralized", "distributed")
+	setBool(c, attrs, "ha", "no-ha", "ha")
+	setBool(c, attrs, "enable-ndp-proxy", "disable-ndp-proxy", "enable_ndp_proxy")
+	setBool(c, attrs, "enable-default-route-bfd", "disable-default-route-bfd", "enable_default_route_bfd")
+	setBool(c, attrs, "enable-default-route-ecmp", "disable-default-route-ecmp", "enable_default_route_ecmp")
+	nets := c.List("external-gateway")
+	if len(nets) == 0 {
+		return attrs, nil, nil
 	}
-	if a.Bool("disable") {
-		attrs["admin_state_up"] = false
-	}
-	if a.Bool("centralized") {
-		attrs["distributed"] = false
-	}
-	if a.Bool("distributed") {
-		attrs["distributed"] = true
-	}
-	if a.IsSet("availability_zone_hints") {
-		attrs["availability_zone_hints"] = a.Raw("availability_zone_hints")
-	}
-	setIfNotNone(c, attrs, "description", "description")
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		attrs["project_id"] = id
-	}
-	gw, err := externalGatewayAttrs(c)
+	gws, err := rtrGateways(c, nets)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	merge(attrs, gw)
-	if a.IsSet("flavor_id") {
-		f, err := resNetFlavor.Find(c, a.Str("flavor_id"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["flavor_id"] = f["id"]
-	} else if a.IsSet("flavor") {
-		f, err := resNetFlavor.Find(c, a.Str("flavor"))
-		if err != nil {
-			return nil, err
-		}
-		attrs["flavor_id"] = f["id"]
+	if len(gws) == 1 {
+		attrs["external_gateway_info"] = gws[0]
+		return attrs, nil, nil
 	}
-	for _, k := range []string{"enable_default_route_bfd", "enable_default_route_ecmp"} {
-		if a.IsSet(k) {
-			attrs[k] = a.Bool(k)
-		}
-	}
-	return attrs, nil
+	return attrs, gws, nil
 }
 
-func checkBfdEcmp(c *app.Ctx, attrs M) error {
-	_, b := attrs["enable_default_route_bfd"]
-	_, e := attrs["enable_default_route_ecmp"]
-	if b || e {
-		ok, err := multiGWSupported(c)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return app.Errorf("The external-gateway-multihoming extension is not enabled at the Neutron side, cannot use --enable-default-route-bfd or --enable-default-route-ecmp arguments.")
+func rtrNeedGateway(c *cli.Ctx, flags ...string) error {
+	if c.Has("external-gateway") {
+		return nil
+	}
+	for _, f := range flags {
+		if c.Has(f) {
+			return cli.Errorf("--%s requires --external-gateway", f)
 		}
 	}
 	return nil
 }
 
-func routerCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	attrs, err := routerAttrs(c)
+func routerCreate(c *cli.Ctx) error {
+	if err := rtrNeedGateway(c, "enable-snat", "disable-snat", "fixed-ip", "qos-policy", "enable-ndp-proxy"); err != nil {
+		return err
+	}
+	attrs, gws, err := routerAttrs(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	boolPair(c, attrs, "ha", "no_ha", "ha")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	hasGW := len(a.List("external_gateways")) > 0
-	if a.IsSet("enable_ndp_proxy") && a.Bool("enable_ndp_proxy") && !hasGW {
-		return nil, app.Errorf("You must specify '--external-gateway' in order to enable router's NDP proxy")
-	}
-	if a.Truthy("qos_policy") && !hasGW {
-		return nil, app.Errorf("You must specify '--external-gateway' in order to define a QoS policy")
-	}
-	if a.IsSet("enable_ndp_proxy") {
-		attrs["enable_ndp_proxy"] = a.Bool("enable_ndp_proxy")
-	}
-	if err := checkBfdEcmp(c, attrs); err != nil {
-		return nil, err
-	}
-	gws, hasGWs := attrs["external_gateways"]
-	delete(attrs, "external_gateways")
-	o, err := resRouter.Create(c, attrs)
-	if err != nil {
-		return nil, err
-	}
-	if err := updateTagsForSet(c, "/routers/"+app.Str(o["id"]), o); err != nil {
-		return nil, err
-	}
-	if hasGWs && app.Truthy(gws) {
-		if _, err := c.Put(svc, "/routers/"+app.Str(o["id"])+"/update_external_gateways", M{"router": M{"external_gateways": gws}}); err != nil {
-			return nil, err
+	attrs["name"] = c.Arg("name")
+	if c.Has("project") {
+		if attrs["project_id"], err = c.ProjectFlag("project"); err != nil {
+			return err
 		}
 	}
-	if (a.Bool("disable_snat") || a.Bool("enable_snat") || a.Truthy("fixed_ips")) && !hasGW {
-		return nil, app.Errorf("You must specify '--external-gateway' in order to specify SNAT or fixed-ip values")
+	if az := c.List("availability-zone-hint"); az != nil {
+		attrs["availability_zone_hints"] = az
 	}
-	return routerShow(o, false, nil), nil
+	if c.Has("flavor") {
+		if attrs["flavor_id"], err = c.FindID(rtrFlavor, c.Str("flavor")); err != nil {
+			return err
+		}
+	}
+	o, err := create(c, resRouter, attrs)
+	if err != nil {
+		return err
+	}
+	if gws != nil {
+		m, err := c.Put(svc, "/routers/"+cli.S(o["id"])+"/update_external_gateways", M{"router": M{"external_gateways": gws}})
+		if err != nil {
+			return err
+		}
+		o = cli.Sub(m, "router")
+	}
+	if o, err = snTagged(c, resRouter, o); err != nil {
+		return err
+	}
+	return c.PrintObj(o)
 }
 
-func routerList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	filter := M{}
-	if a.IsSet("name") {
-		q.Set("name", a.Str("name"))
-		filter["name"] = a.Str("name")
+func routerList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name", "Status", "status", "State", "admin_state_up", "Project", "project_id",
+		"Distributed", "distributed", "HA", "ha")
+	cols[3].Fmt = adminState
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Routes", "routes", "External gateway info", "external_gateway_info",
+			"Availability zones", "availability_zones", "Tags", "tags")...)
 	}
-	if a.Bool("enable") {
-		q.Set("admin_state_up", "True")
-		filter["admin_state_up"] = true
-	} else if a.Bool("disable") {
-		q.Set("admin_state_up", "False")
-		filter["admin_state_up"] = false
-	}
-	if a.Truthy("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		q.Set("project_id", id)
-		filter["project_id"] = id
-	}
-	tagFilters(c, q)
-	var data []M
+	var items []M
 	var err error
-	if a.IsSet("agent") {
-		if _, err := c.GetKey(svc, "/agents/"+a.Str("agent"), "agent", nil); err != nil {
-			return nil, err
+	if a := c.Str("agent"); a != "" {
+		if items, err = c.GetAll(svc, "/agents/"+url.PathEscape(a)+"/l3-routers", "routers", nil); err != nil {
+			return err
 		}
-		all, err := c.List(svc, "/agents/"+a.Str("agent")+"/l3-routers", "routers", nil)
-		if err != nil {
-			return nil, err
+		items, err = rtrFilter(c, items)
+	} else {
+		q := url.Values{}
+		if v := c.Str("name"); v != "" {
+			q.Set("name", v)
 		}
-		for _, r := range app.SDKList("network.Router", all) {
-			ok := true
-			for k, v := range filter {
-				if rv, has := r[k]; has && output.PyStr(rv) != output.PyStr(v) {
-					ok = false
-				}
+		boolQuery(c, q, "enable", "disable", "admin_state_up")
+		if c.Has("project") {
+			id, err := c.ProjectFlag("project")
+			if err != nil {
+				return err
 			}
-			if ok {
-				data = append(data, r)
-			}
+			q.Set("project_id", id)
 		}
-	} else if data, err = resRouter.ListObjs(c, q); err != nil {
-		return nil, err
+		tagFilters(c, q)
+		fields(q, cols)
+		items, err = c.GetAll(svc, "/routers", "routers", q)
 	}
-	cols := resRouter.Cols("ID", "id", "Name", "name", "Status", "status", "State", "is_admin_state_up", "Project", "project_id")
-	hasDist, hasHA := false, false
-	for _, d := range data {
-		if d["is_distributed"] != nil && !hasDist {
-			hasDist = true
-			cols = append(cols, resRouter.Cols("Distributed", "is_distributed")...)
-		}
-		if d["is_ha"] != nil && !hasHA {
-			hasHA = true
-			cols = append(cols, resRouter.Cols("HA", "is_ha")...)
-		}
-	}
-	if a.Bool("long") {
-		cols = append(cols, resRouter.Cols("Routes", "routes", "External gateway info", "external_gateway_info")...)
-		e, err := findExtension(c, "router_availability_zone")
-		if err != nil {
-			return nil, err
-		}
-		if e != nil {
-			cols = append(cols, resRouter.Cols("Availability zones", "availability_zones")...)
-		}
-		cols = append(cols, resRouter.Cols("Tags", "tags")...)
-	}
-	return List(data, cols), nil
-}
-
-func routerSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resRouter.Find(c, a.Str("router"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d := app.SDK("network.Router", o)
-	attrs, err := routerAttrs(c)
-	if err != nil {
-		return nil, err
-	}
-	if a.Bool("ha") {
-		attrs["ha"] = true
-	} else if a.Bool("no_ha") {
-		attrs["ha"] = false
-	}
-	if a.IsSet("routes") {
-		routes := routesWithNexthop(c)
-		if !a.Bool("no_route") {
-			routes = append(routes, app.Slice(d["routes"])...)
-		}
-		attrs["routes"] = routes
-	} else if a.Bool("no_route") {
-		attrs["routes"] = []any{}
-	}
-	hasGW := len(a.List("external_gateways")) > 0
-	if (a.Bool("disable_snat") || a.Bool("enable_snat") || a.Truthy("fixed_ips")) && !hasGW {
-		return nil, app.Errorf("You must specify '--external-gateway' in order to update the SNAT or fixed-ip values")
-	}
-	if (a.Truthy("qos_policy") || a.Bool("no_qos_policy")) && !hasGW {
-		gi := app.ToMapAny(d["external_gateway_info"])
-		nid, ok := gi["network_id"]
-		if !ok {
-			return nil, app.Errorf("You must specify '--external-gateway' or the router must already have an external network in order to set router gateway IP QoS")
-		}
-		if !app.Truthy(attrs["external_gateway_info"]) && !app.Truthy(attrs["external_gateways"]) {
-			attrs["external_gateway_info"] = M{}
-		}
-		app.ToMapAny(attrs["external_gateway_info"])["network_id"] = nid
-	}
-	if a.Truthy("qos_policy") {
-		id, err := resQoSPolicy.ID(c, a.Str("qos_policy"))
-		if err != nil {
-			return nil, err
-		}
-		if !app.Truthy(attrs["external_gateways"]) {
-			app.ToMapAny(attrs["external_gateway_info"])["qos_policy_id"] = id
-		}
-	}
-	if a.Bool("no_qos_policy") && !app.Truthy(attrs["external_gateways"]) {
-		app.ToMapAny(attrs["external_gateway_info"])["qos_policy_id"] = nil
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	if a.IsSet("enable_ndp_proxy") {
-		attrs["enable_ndp_proxy"] = a.Bool("enable_ndp_proxy")
-	}
-	if err := checkBfdEcmp(c, attrs); err != nil {
-		return nil, err
-	}
-	id := app.Str(o["id"])
-	if len(attrs) > 0 {
-		gws, has := attrs["external_gateways"]
-		delete(attrs, "external_gateways")
-		if _, err := resRouter.Update(c, id, attrs); err != nil {
-			return nil, err
-		}
-		if has && app.Truthy(gws) {
-			if _, err := c.Put(svc, "/routers/"+id+"/update_external_gateways", M{"router": M{"external_gateways": gws}}); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return nil, updateTagsForSet(c, "/routers/"+id, o)
-}
-
-func routerShowCmd(c *app.Ctx) (any, error) {
-	o, err := resRouter.Find(c, c.Args.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	ports, err := c.List(svc, "/ports", "ports", url.Values{"device_id": {app.Str(o["id"])}})
-	if err != nil {
-		return nil, err
-	}
-	ifaces := []any{}
-	for _, p := range ports {
-		if app.Str(p["device_owner"]) == "network:router_gateway" {
-			continue
-		}
-		for _, ip := range app.ToMaps(p["fixed_ips"]) {
-			info := M{"port_id": p["id"], "ip_address": ip["ip_address"], "subnet_id": ip["subnet_id"]}
-			ifaces = append(ifaces, orderedInfo(info))
-		}
-	}
-	return routerShow(o, true, ifaces), nil
-}
-
-// orderedInfo keeps the python dict order for json.dumps of interfaces_info.
-func orderedInfo(m M) any {
-	om := output.NewOrderedMap()
-	for _, k := range []string{"port_id", "ip_address", "subnet_id"} {
-		om.Set(k, m[k])
-	}
-	return om
-}
-
-func routerUnset(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resRouter.Find(c, a.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	d := app.SDK("network.Router", o)
-	attrs := M{}
-	if a.Truthy("routes") {
-		cur := append([]any{}, app.Slice(d["routes"])...)
-		for _, r := range routesWithNexthop(c) {
-			idx := -1
-			for i, x := range cur {
-				if reprEq(normRoute(x), normRoute(r)) {
-					idx = i
+	for _, key := range []string{"ha", "distributed"} {
+		if !rtrHas(items, key) {
+			for i := range cols {
+				if cols[i].Key == key {
+					cols = append(cols[:i], cols[i+1:]...)
 					break
 				}
 			}
-			if idx < 0 {
-				return nil, app.Errorf("Router does not contain route %s", output.PyRepr(r))
-			}
-			cur = append(cur[:idx], cur[idx+1:]...)
 		}
-		attrs["routes"] = cur
 	}
-	if a.Bool("qos_policy") {
-		gi := app.ToMapAny(d["external_gateway_info"])
-		if gi == nil || !app.Truthy(gi["network_id"]) || !app.Truthy(gi["qos_policy_id"]) {
-			if _, ok := gi["qos_policy_id"]; !ok || gi == nil {
-				return nil, app.Errorf("Router does not have external network or QoS policy")
+	return c.PrintList(items, cols)
+}
+
+func rtrHas(items []M, key string) bool {
+	for _, it := range items {
+		if it[key] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func rtrFilter(c *cli.Ctx, items []M) ([]M, error) {
+	project := ""
+	if c.Has("project") {
+		var err error
+		if project, err = c.ProjectFlag("project"); err != nil {
+			return nil, err
+		}
+	}
+	var out []M
+	for _, r := range items {
+		if (c.Has("name") && cli.S(r["name"]) != c.Str("name")) || (project != "" && cli.S(r["project_id"]) != project) ||
+			(c.Bool("enable") && !cli.Truthy(r["admin_state_up"])) || (c.Bool("disable") && cli.Truthy(r["admin_state_up"])) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func routerSet(c *cli.Ctx) error {
+	if err := rtrNeedGateway(c, "enable-snat", "disable-snat", "fixed-ip"); err != nil {
+		return err
+	}
+	attrs, gws, err := routerAttrs(c)
+	if err != nil {
+		return err
+	}
+	qosOnly := !c.Has("external-gateway") && (c.Has("qos-policy") || c.Bool("no-qos-policy"))
+	var o M
+	var id string
+	if c.Has("tag") || c.Has("no-tag") || (c.Has("route") && !c.Bool("no-route")) || qosOnly {
+		if o, err = c.Find(resRouter, c.Arg("router")); err != nil {
+			return err
+		}
+		id = cli.S(o["id"])
+	} else if id, err = c.FindID(resRouter, c.Arg("router")); err != nil {
+		return err
+	}
+	if c.Has("route") || c.Bool("no-route") {
+		l, err := snRoutes(c, "route")
+		if err != nil {
+			return err
+		}
+		if !c.Bool("no-route") {
+			cur, _ := o["routes"].([]any)
+			l = append(cur, l...)
+		}
+		attrs["routes"] = l
+	}
+	if qosOnly {
+		net := cli.Dig(o, "external_gateway_info", "network_id")
+		if net == nil {
+			return cli.Errorf("the router has no external gateway: use --external-gateway to set its QoS policy")
+		}
+		gw := M{"network_id": net, "qos_policy_id": nil}
+		if c.Has("qos-policy") {
+			if gw["qos_policy_id"], err = c.FindID(resQoSPolicy, c.Str("qos-policy")); err != nil {
+				return err
 			}
 		}
-		attrs["external_gateway_info"] = M{"network_id": gi["network_id"], "qos_policy_id": nil}
+		attrs["external_gateway_info"] = gw
 	}
-	if a.Bool("external_gateways") {
+	if len(attrs) > 0 {
+		if _, err := update(c, resRouter, id, attrs); err != nil {
+			return err
+		}
+	}
+	if gws != nil {
+		if _, err := c.Put(svc, "/routers/"+id+"/update_external_gateways", M{"router": M{"external_gateways": gws}}); err != nil {
+			return err
+		}
+	}
+	if o == nil {
+		return nil
+	}
+	return applyTags(c, resRouter.Path+"/"+id, o, false)
+}
+
+func routerShow(c *cli.Ctx) error {
+	o, err := c.Find(resRouter, c.Arg("router"))
+	if err != nil {
+		return err
+	}
+	q := url.Values{"device_id": {cli.S(o["id"])}, "fields": {"id", "device_owner", "fixed_ips"}}
+	ports, err := c.GetAll(svc, "/ports", "ports", q)
+	if err != nil {
+		return err
+	}
+	ifaces := []any{}
+	for _, p := range ports {
+		if p["device_owner"] == "network:router_gateway" {
+			continue
+		}
+		for _, ip := range cli.Maps(p["fixed_ips"]) {
+			ifaces = append(ifaces, M{"port_id": p["id"], "ip_address": ip["ip_address"], "subnet_id": ip["subnet_id"]})
+		}
+	}
+	o["interfaces_info"] = ifaces
+	return c.PrintObj(o)
+}
+
+func routerUnset(c *cli.Ctx) error {
+	o, err := c.Find(resRouter, c.Arg("router"))
+	if err != nil {
+		return err
+	}
+	id := cli.S(o["id"])
+	attrs := M{}
+	if c.Has("route") {
+		routes, err := snRoutes(c, "route")
+		if err != nil {
+			return err
+		}
+		if attrs["routes"], err = snRemove(o["routes"], routes); err != nil {
+			return cli.Errorf("router has no route %s", err)
+		}
+	}
+	if c.Bool("qos-policy") {
+		net := cli.Dig(o, "external_gateway_info", "network_id")
+		if net == nil {
+			return cli.Errorf("the router has no external gateway")
+		}
+		attrs["external_gateway_info"] = M{"network_id": net, "qos_policy_id": nil}
+	}
+	if c.Bool("external-gateway") {
 		attrs["external_gateway_info"] = M{}
 	}
-	ep, err := extraProps(c, true)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	id := app.Str(o["id"])
 	if len(attrs) > 0 {
-		multi, err := multiGWSupported(c)
-		if err != nil {
-			return nil, err
-		}
-		if multi {
-			if _, err := c.Put(svc, "/routers/"+id+"/remove_external_gateways", M{"router": M{"external_gateways": M{}}}); err != nil {
-				return nil, err
-			}
-		}
-		if _, err := resRouter.Update(c, id, attrs); err != nil {
-			return nil, err
+		if _, err := update(c, resRouter, id, attrs); err != nil {
+			return err
 		}
 	}
-	return nil, updateTagsForUnset(c, "/routers/"+id, o)
-}
-
-func normRoute(v any) any {
-	b, _ := json.Marshal(v)
-	var m any
-	json.Unmarshal(b, &m)
-	return m
-}
-
-func routerGateway(c *app.Ctx, action string) (any, error) {
-	multi, err := multiGWSupported(c)
-	if err != nil {
-		return nil, err
-	}
-	if !multi {
-		return nil, app.Errorf("The external-gateway-multihoming extension is not enabled at the Neutron side.")
-	}
-	o, err := resRouter.Find(c, c.Args.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	attrs, err := externalGatewayAttrs(c)
-	if err != nil {
-		return nil, err
-	}
-	if len(attrs) > 0 {
-		r, err := c.PutKey(svc, "/routers/"+app.Str(o["id"])+"/"+action, "router", M{"router": M{"external_gateways": attrs["external_gateways"]}})
-		if err != nil {
-			return nil, err
-		}
-		o = r
-	}
-	return routerShow(o, false, nil), nil
+	return applyTags(c, resRouter.Path+"/"+id, o, true)
 }

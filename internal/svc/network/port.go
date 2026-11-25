@@ -5,619 +5,502 @@ import (
 	"net/url"
 	"strings"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
-// findExtension mimics network.find_extension(name) (nil when missing).
-func findExtension(c *app.Ctx, name string) (M, error) {
-	o, err := c.Find(app.Finder{Svc: svc, Path: "/extensions", Key: "extension", ListKey: "extensions", Resource: "Extension", NoNameFilter: true, NameKey: "alias"}, name)
-	if err != nil {
-		if _, ok := err.(*app.CommandError); ok {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return o, nil
-}
-
-var portFmt = map[string]func(any) any{"admin_state_up": fmtAdmin, "is_admin_state_up": fmtAdmin, "allowed_address_pairs": app.FListDict, "binding_profile": app.FDict,
-	"binding_vif_details": app.FDict, "binding:profile": app.FDict, "binding:vif_details": app.FDict, "dns_assignment": app.FListDict, "extra_dhcp_opts": app.FListDict,
-	"fixed_ips": app.FListDict, "security_group_ids": app.FList, "tags": app.FList}
-
-var resPort = Res{SDK: "network.Port", Path: "/ports", Key: "port", ListKey: "ports", Resource: "Port", Fmt: portFmt}
-var resSecGroup = Res{SDK: "network.SecurityGroup", Path: "/security-groups", Key: "security_group", ListKey: "security_groups", Resource: "SecurityGroup"}
-
-var portShowCols = [][2]string{{"admin_state_up", "is_admin_state_up"}, {"allowed_address_pairs", "allowed_address_pairs"}, {"binding_host_id", "binding_host_id"},
-	{"binding_profile", "binding_profile"}, {"binding_vif_details", "binding_vif_details"}, {"binding_vif_type", "binding_vif_type"}, {"binding_vnic_type", "binding_vnic_type"},
-	{"created_at", "created_at"}, {"data_plane_status", "data_plane_status"}, {"description", "description"}, {"device_id", "device_id"}, {"device_owner", "device_owner"},
-	{"device_profile", "device_profile"}, {"dns_assignment", "dns_assignment"}, {"dns_domain", "dns_domain"}, {"dns_name", "dns_name"}, {"extra_dhcp_opts", "extra_dhcp_opts"},
-	{"fixed_ips", "fixed_ips"}, {"hardware_offload_type", "hardware_offload_type"}, {"hints", "hints"}, {"id", "id"}, {"ip_allocation", "ip_allocation"},
-	{"mac_address", "mac_address"}, {"name", "name"}, {"network_id", "network_id"}, {"numa_affinity_policy", "numa_affinity_policy"},
-	{"port_security_enabled", "is_port_security_enabled"}, {"project_id", "project_id"}, {"propagate_uplink_status", "propagate_uplink_status"},
-	{"resource_request", "resource_request"}, {"revision_number", "revision_number"}, {"qos_network_policy_id", "qos_network_policy_id"}, {"qos_policy_id", "qos_policy_id"},
-	{"security_group_ids", "security_group_ids"}, {"status", "status"}, {"tags", "tags"}, {"trunk_details", "trunk_details"}, {"trusted", "trusted"}, {"updated_at", "updated_at"}}
-
-func portShow(raw M) any {
-	d := app.SDK("network.Port", raw)
-	var kv []any
-	for _, p := range portShowCols {
-		v, ok := d[p[1]]
-		if !ok {
-			v = ""
-		}
-		if f, ok := portFmt[p[1]]; ok {
-			v = f(v)
-		}
-		kv = append(kv, p[0], v)
-	}
-	return app.ShowPairs(kv...)
-}
+var prtServer = cli.Res{Svc: "compute", Path: "/servers", Key: "server", ListKey: "servers", Name: "server"}
 
 func init() {
-	r := app.Register
-	r("port create", portCreate)
-	r("port delete", func(c *app.Ctx) (any, error) { return resPort.SimpleDelete(c, "port", "port", "ports") })
-	r("port list", portList)
-	r("port set", portSet)
-	r("port show", func(c *app.Ctx) (any, error) {
-		o, err := resPort.Find(c, c.Args.Str("port"))
-		if err != nil {
-			return nil, err
-		}
-		return portShow(o), nil
-	})
-	r("port unset", portUnset)
+	common := []cli.Flag{
+		cli.Str("description", "Port description"),
+		cli.Str("device", "Device ID"),
+		cli.Str("device-owner", "Device owner, e.g. network:dhcp"),
+		cli.Str("mac-address", "MAC address"),
+		cli.Str("vnic-type", "VNIC type").OneOf("direct", "direct-physical", "macvtap", "normal", "baremetal", "virtio-forwarder", "vdpa", "remote-managed"),
+		cli.Str("host", "Bind the port to this host ID"),
+		cli.Str("dns-domain", "DNS domain (dns-domain-ports extension)"),
+		cli.Str("dns-name", "DNS name (dns-integration extension)"),
+		cli.Bool("numa-policy-required", "NUMA affinity policy: required"),
+		cli.Bool("numa-policy-preferred", "NUMA affinity policy: preferred"),
+		cli.Bool("numa-policy-socket", "NUMA affinity policy: socket"),
+		cli.Bool("numa-policy-legacy", "NUMA affinity policy: legacy"),
+		cli.List("hint", "Port hint: ovs-tx-steering=thread|hash, or a JSON object").Meta("<hint>"),
+		cli.Bool("trusted", "Set the port as trusted"),
+		cli.Bool("not-trusted", "Set the port as not trusted"),
+		cli.List("fixed-ip", "Fixed IP (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>"),
+		cli.List("binding-profile", "binding:profile data as key=value or JSON (repeatable)").Meta("<key=value|json>"),
+		cli.Bool("enable", "Enable the port"),
+		cli.Bool("disable", "Disable the port"),
+		cli.Bool("enable-uplink-status-propagation", "Enable uplink status propagation"),
+		cli.Bool("disable-uplink-status-propagation", "Disable uplink status propagation"),
+		cli.List("extra-dhcp-option", "Extra DHCP option (repeatable)").Meta("name=<name>[,value=<value>,ip-version={4,6}]"),
+		cli.List("security-group", "Security group (name or ID, repeatable)"),
+		cli.Str("qos-policy", "QoS policy (name or ID)"),
+		cli.Bool("enable-port-security", "Enable port security"),
+		cli.Bool("disable-port-security", "Disable port security"),
+		cli.List("allowed-address", "Allowed address pair (repeatable)").Meta("ip-address=<ip>[,mac-address=<mac>]"),
+	}
+	excl := [][]string{{"numa-policy-required", "numa-policy-preferred", "numa-policy-socket", "numa-policy-legacy"},
+		{"trusted", "not-trusted"}, {"enable", "disable"}, {"enable-port-security", "disable-port-security"},
+		{"enable-uplink-status-propagation", "disable-uplink-status-propagation"}}
+	port := []cli.Arg{cli.Pos("port", "Port (name or ID)")}
+
+	cli.Register("network",
+		cli.Cmd{
+			Name: "port create", Help: "Create a port", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "New port name")},
+			Flags: join([]cli.Flag{
+				cli.Str("network", "Network this port belongs to (name or ID)").Req(),
+				cli.Bool("no-fixed-ip", "No IP or subnet for this port"),
+				cli.Bool("no-security-group", "Associate no security groups"),
+				cli.Str("device-profile", "Port device profile"),
+				cli.Str("hardware-offload-type", "Hardware offload type requested by the port"),
+			}, common, projectFlags, tagSetFlags("port")),
+			Excl: append(excl, []string{"fixed-ip", "no-fixed-ip"}, []string{"security-group", "no-security-group"}),
+			Run:  portCreate,
+		},
+		cli.Cmd{Name: "port delete", Help: "Delete ports", Args: []cli.Arg{cli.PosMany("port", "Port (name or ID)")}, Run: del(resPort, "port")},
+		cli.Cmd{
+			Name: "port list", Help: "List ports", Out: cli.OutList,
+			Flags: join([]cli.Flag{
+				cli.Bool("long", "List more fields"),
+				cli.Str("name", "Filter by name"),
+				cli.Str("device-owner", "Filter by device owner"),
+				cli.Str("device-id", "Filter by device ID"),
+				cli.Str("router", "List ports attached to this router (name or ID)"),
+				cli.Str("server", "List ports attached to this server (name or ID)"),
+				cli.Str("host", "Filter by binding host ID"),
+				cli.Str("network", "Filter by network (name or ID)"),
+				cli.Str("mac-address", "Filter by MAC address"),
+				cli.Str("status", "Filter by status").OneOf("ACTIVE", "BUILD", "DOWN", "ERROR"),
+				cli.List("security-group", "Filter by security group (name or ID, repeatable)"),
+				cli.List("fixed-ip", "Filter by fixed IP (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>,ip-substring=<str>"),
+			}, projectFlags, tagFilterFlags("port")),
+			Excl: [][]string{{"router", "server", "device-id"}},
+			Run:  portList,
+		},
+		cli.Cmd{
+			Name: "port set", Help: "Set port properties", Args: port,
+			Flags: join([]cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Bool("no-fixed-ip", "Remove all fixed IPs (with --fixed-ip: replace them)"),
+				cli.Bool("no-binding-profile", "Clear binding:profile (with --binding-profile: replace it)"),
+				cli.Bool("no-security-group", "Remove all security groups (with --security-group: replace them)"),
+				cli.Bool("no-allowed-address", "Remove all allowed address pairs (with --allowed-address: replace them)"),
+				cli.Str("data-plane-status", "Data plane status").OneOf("ACTIVE", "DOWN"),
+			}, common, tagSetFlags("port")),
+			Excl: excl,
+			Run:  portSet,
+		},
+		cli.Cmd{Name: "port show", Help: "Show port details", Out: cli.OutShow, Args: port, Run: show(resPort, "port")},
+		cli.Cmd{
+			Name: "port unset", Help: "Unset port properties", Args: port,
+			Flags: join([]cli.Flag{
+				cli.List("fixed-ip", "Fixed IP to remove (repeatable)").Meta("subnet=<subnet>,ip-address=<ip>"),
+				cli.List("binding-profile", "binding:profile key to remove (repeatable)").Meta("<key>"),
+				cli.List("security-group", "Security group to remove (name or ID, repeatable)"),
+				cli.List("allowed-address", "Allowed address pair to remove (repeatable)").Meta("ip-address=<ip>[,mac-address=<mac>]"),
+				cli.Bool("qos-policy", "Remove the QoS policy"),
+				cli.Bool("data-plane-status", "Clear the data plane status"),
+				cli.Bool("numa-policy", "Clear the NUMA affinity policy"),
+				cli.Bool("host", "Clear the host binding"),
+				cli.Bool("hints", "Clear the hints"),
+				cli.Bool("device", "Clear the device ID"),
+				cli.Bool("device-owner", "Clear the device owner"),
+			}, tagUnsetFlags("port")),
+			Excl: [][]string{{"tag", "all-tag"}},
+			Run:  portUnset,
+		},
+	)
 }
 
-func portAttrs(c *app.Ctx) (M, error) {
-	a := c.Args
+func portAttrs(c *cli.Ctx) (M, error) {
 	attrs := M{}
-	setIfNotNone(c, attrs, "description", "description")
-	setIfTruthy(c, attrs, "device", "device_id")
-	setIfNotNone(c, attrs, "device_owner", "device_owner")
-	if a.Bool("enable") {
-		attrs["admin_state_up"] = true
+	for flag, key := range map[string]string{"name": "name", "description": "description", "device": "device_id",
+		"device-owner": "device_owner", "mac-address": "mac_address", "vnic-type": "binding:vnic_type",
+		"host": "binding:host_id", "dns-domain": "dns_domain", "dns-name": "dns_name", "device-profile": "device_profile",
+		"hardware-offload-type": "hardware_offload_type", "data-plane-status": "data_plane_status"} {
+		setStr(c, attrs, flag, key)
 	}
-	if a.Bool("disable") {
-		attrs["admin_state_up"] = false
-	}
-	setIfNotNone(c, attrs, "vnic_type", "binding:vnic_type")
-	setIfTruthy(c, attrs, "host", "binding:host_id")
-	setIfNotNone(c, attrs, "mac_address", "mac_address")
-	setIfNotNone(c, attrs, "dns_domain", "dns_domain")
-	setIfNotNone(c, attrs, "dns_name", "dns_name")
-	setIfNotNone(c, attrs, "name", "name")
-	setIfNotNone(c, attrs, "network", "network_id")
-	if a.IsSet("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
+	setBool(c, attrs, "enable", "disable", "admin_state_up")
+	setBool(c, attrs, "enable-port-security", "disable-port-security", "port_security_enabled")
+	setBool(c, attrs, "enable-uplink-status-propagation", "disable-uplink-status-propagation", "propagate_uplink_status")
+	setBool(c, attrs, "trusted", "not-trusted", "trusted")
+	for _, p := range []string{"required", "preferred", "socket", "legacy"} {
+		if c.Bool("numa-policy-" + p) {
+			attrs["numa_affinity_policy"] = p
 		}
-		attrs["project_id"] = id
 	}
-	if a.Bool("disable_port_security") {
-		attrs["port_security_enabled"] = false
-	}
-	if a.Bool("enable_port_security") {
-		attrs["port_security_enabled"] = true
-	}
-	if a.Bool("no_qos_policy") {
-		attrs["qos_policy_id"] = nil
-	}
-	if a.Truthy("qos_policy") {
-		id, err := resQoSPolicy.ID(c, a.Str("qos_policy"))
+	if c.Has("qos-policy") {
+		id, err := c.FindID(resQoSPolicy, c.Str("qos-policy"))
 		if err != nil {
 			return nil, err
 		}
 		attrs["qos_policy_id"] = id
 	}
-	boolPair(c, attrs, "enable_uplink_status_propagation", "disable_uplink_status_propagation", "propagate_uplink_status")
-	for _, x := range [][2]string{{"numa_policy_required", "required"}, {"numa_policy_preferred", "preferred"}, {"numa_policy_socket", "socket"}, {"numa_policy_legacy", "legacy"}} {
-		if a.Bool(x[0]) {
-			attrs["numa_affinity_policy"] = x[1]
-			break
+	if c.Has("hint") {
+		h, err := prtHints(c)
+		if err != nil {
+			return nil, err
 		}
+		attrs["hints"] = h
 	}
-	setIfTruthy(c, attrs, "device_profile", "device_profile")
-	setIfTruthy(c, attrs, "hardware_offload_type", "hardware_offload_type")
-	if a.Bool("not_trusted") {
-		attrs["trusted"] = false
-	}
-	if a.Bool("trusted") {
-		attrs["trusted"] = true
+	if c.Has("extra-dhcp-option") {
+		specs, err := snSpecs(c, "extra-dhcp-option", "name", "value", "ip-version")
+		if err != nil {
+			return nil, err
+		}
+		opts := []any{}
+		for _, s := range specs {
+			o := M{"opt_name": s["name"]}
+			if v, ok := s["value"]; ok {
+				o["opt_value"] = v
+			}
+			if v, ok := s["ip-version"]; ok {
+				o["ip_version"] = v
+			}
+			opts = append(opts, o)
+		}
+		attrs["extra_dhcp_opts"] = opts
 	}
 	return attrs, nil
 }
 
-func prepareFixedIPs(c *app.Ctx) ([]any, error) {
-	var ips []any
-	for _, spec := range c.Args.DictList("fixed_ip") {
-		m := M{}
-		for k, v := range spec {
-			m[k] = v
-		}
-		if s, ok := m["subnet"]; ok {
-			if app.Truthy(s) {
-				id, err := resSubnet.ID(c, app.Str(s))
-				if err != nil {
-					return nil, err
-				}
-				m["subnet_id"] = id
-				delete(m, "subnet")
+func prtHints(c *cli.Ctx) (M, error) {
+	h := M{}
+	for _, s := range c.List("hint") {
+		if strings.HasPrefix(strings.TrimSpace(s), "{") {
+			if err := json.Unmarshal([]byte(s), &h); err != nil {
+				return nil, cli.Errorf("--hint: %v", err)
 			}
-		}
-		if v, ok := m["ip-address"]; ok {
-			m["ip_address"] = v
-			delete(m, "ip-address")
-		}
-		ips = append(ips, m)
-	}
-	return ips, nil
-}
-
-func addressPairs(c *app.Ctx) []any {
-	var out []any
-	for _, o := range c.Args.DictList("allowed_address_pairs") {
-		m := M{"ip_address": o["ip-address"]}
-		if v, ok := o["mac-address"]; ok {
-			m["mac_address"] = v
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
-func dhcpOptions(c *app.Ctx) []any {
-	var out []any
-	for _, o := range c.Args.DictList("extra_dhcp_options") {
-		m := M{"opt_name": o["name"]}
-		if v, ok := o["value"]; ok {
-			m["opt_value"] = v
-		}
-		if v, ok := o["ip-version"]; ok {
-			m["ip_version"] = v
-		}
-		out = append(out, m)
-	}
-	return out
-}
-
-func portHints(c *app.Ctx) (M, error) {
-	h := c.Args.Dict("hint")
-	b, _ := json.Marshal(h)
-	valid := []string{`{}`, `{"ovs-tx-steering":"thread"}`, `{"ovs-tx-steering":"hash"}`, `{"openvswitch":{"other_config":{"tx-steering":"thread"}}}`, `{"openvswitch":{"other_config":{"tx-steering":"hash"}}}`}
-	ok := false
-	for _, v := range valid {
-		if string(b) == v {
-			ok = true
-		}
-	}
-	if !ok {
-		return nil, app.Errorf("Invalid value to --hints, see --help for valid values.")
-	}
-	if steer, ok := h["ovs-tx-steering"]; ok {
-		h = M{"openvswitch": M{"other_config": M{"tx-steering": steer}}}
-	}
-	for _, ext := range []string{"port-hints", "port-hint-ovs-tx-steering"} {
-		if ext == "port-hint-ovs-tx-steering" && h["openvswitch"] == nil {
 			continue
 		}
-		e, err := c.Find(app.Finder{Svc: svc, Path: "/extensions", Key: "extension", ListKey: "extensions", Resource: "Extension", NoNameFilter: true, NameKey: "alias"}, ext)
-		if err != nil || e == nil {
-			return nil, app.Errorf("Not supported by Network API: %s", err)
+		k, v, _ := strings.Cut(s, "=")
+		if k != "ovs-tx-steering" || (v != "thread" && v != "hash") {
+			return nil, cli.Errorf("--hint: expected ovs-tx-steering=thread|hash or JSON, got %q", s)
 		}
+		h["openvswitch"] = M{"other_config": M{"tx-steering": v}}
 	}
 	return h, nil
 }
 
-func portCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	nid, err := resNetwork.ID(c, a.Str("network"))
+func prtProfile(c *cli.Ctx, cur M) (M, error) {
+	p := M{}
+	for k, v := range cur {
+		p[k] = v
+	}
+	for _, s := range c.List("binding-profile") {
+		if strings.HasPrefix(strings.TrimSpace(s), "{") {
+			if err := json.Unmarshal([]byte(s), &p); err != nil {
+				return nil, cli.Errorf("--binding-profile: %v", err)
+			}
+			continue
+		}
+		k, v, ok := strings.Cut(s, "=")
+		if !ok {
+			return nil, cli.Errorf("--binding-profile: expected key=value or JSON, got %q", s)
+		}
+		p[k] = v
+	}
+	return p, nil
+}
+
+func prtFixedIPs(c *cli.Ctx) ([]any, error) {
+	specs, err := snSpecs(c, "fixed-ip", "subnet", "ip-address")
 	if err != nil {
 		return nil, err
 	}
-	a.Set("network", nid)
-	ips, err := prepareFixedIPs(c)
-	if err != nil {
-		return nil, err
-	}
-	attrs, err := portAttrs(c)
-	if err != nil {
-		return nil, err
-	}
-	if a.IsSet("binding_profile") {
-		attrs["binding:profile"] = a.Dict("binding_profile")
-	}
-	if len(ips) > 0 {
-		attrs["fixed_ips"] = ips
-	} else if a.Bool("no_fixed_ip") {
-		attrs["fixed_ips"] = []any{}
-	}
-	if a.IsSet("security_groups") {
-		sgs := []any{}
-		for _, sg := range a.List("security_groups") {
-			id, err := resSecGroup.ID(c, sg)
-			if err != nil {
+	out := []any{}
+	for _, s := range specs {
+		ip := M{}
+		if v := s["subnet"]; v != "" {
+			if ip["subnet_id"], err = c.FindID(resSubnet, v); err != nil {
 				return nil, err
 			}
-			sgs = append(sgs, id)
 		}
-		attrs["security_groups"] = sgs
+		if v := s["ip-address"]; v != "" {
+			ip["ip_address"] = v
+		}
+		out = append(out, ip)
 	}
-	if ap := addressPairs(c); len(ap) > 0 {
-		attrs["allowed_address_pairs"] = ap
+	return out, nil
+}
+
+func prtPairs(c *cli.Ctx) ([]any, error) {
+	specs, err := snSpecs(c, "allowed-address", "ip-address", "mac-address")
+	out := []any{}
+	for _, s := range specs {
+		if s["ip-address"] == "" {
+			return nil, cli.Errorf("--allowed-address needs ip-address=<ip>")
+		}
+		p := M{"ip_address": s["ip-address"]}
+		if v := s["mac-address"]; v != "" {
+			p["mac_address"] = v
+		}
+		out = append(out, p)
 	}
-	if do := dhcpOptions(c); len(do) > 0 {
-		attrs["extra_dhcp_opts"] = do
-	}
-	if len(a.Dict("hint")) > 0 {
-		h, err := portHints(c)
+	return out, err
+}
+
+func prtSecGroups(c *cli.Ctx) ([]any, error) {
+	out := []any{}
+	for _, sg := range c.List("security-group") {
+		id, err := c.FindID(resSecGroup, sg)
 		if err != nil {
 			return nil, err
 		}
-		attrs["hints"] = h
+		out = append(out, id)
 	}
-	ext, err := findExtension(c, "tag-ports-during-bulk-creation")
-	if err != nil {
-		return nil, err
-	}
-	inPost := ext != nil
-	if inPost {
-		if a.Bool("no_tag") {
-			attrs["tags"] = []any{}
-		}
-		if tags := a.List("tags"); len(tags) > 0 {
-			attrs["tags"] = uniqAny(tags)
-		}
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resPort.Create(c, attrs)
-	if err != nil {
-		return nil, err
-	}
-	if !inPost {
-		if err := updateTagsForSet(c, "/ports/"+app.Str(o["id"]), o); err != nil {
-			return nil, err
-		}
-	}
-	return portShow(o), nil
+	return out, nil
 }
 
-func uniqAny(l []string) []any {
-	seen := map[string]bool{}
-	var out []any
-	for _, x := range l {
-		if !seen[x] {
-			seen[x] = true
-			out = append(out, x)
+func portCreate(c *cli.Ctx) error {
+	attrs, err := portAttrs(c)
+	if err != nil {
+		return err
+	}
+	attrs["name"] = c.Arg("name")
+	if attrs["network_id"], err = c.FindID(resNetwork, c.Str("network")); err != nil {
+		return err
+	}
+	if c.Has("project") {
+		if attrs["project_id"], err = c.ProjectFlag("project"); err != nil {
+			return err
 		}
 	}
-	return out
+	if c.Has("binding-profile") {
+		if attrs["binding:profile"], err = prtProfile(c, nil); err != nil {
+			return err
+		}
+	}
+	if c.Has("fixed-ip") {
+		if attrs["fixed_ips"], err = prtFixedIPs(c); err != nil {
+			return err
+		}
+	} else if c.Bool("no-fixed-ip") {
+		attrs["fixed_ips"] = []any{}
+	}
+	if c.Has("security-group") {
+		if attrs["security_groups"], err = prtSecGroups(c); err != nil {
+			return err
+		}
+	} else if c.Bool("no-security-group") {
+		attrs["security_groups"] = []any{}
+	}
+	if c.Has("allowed-address") {
+		if attrs["allowed_address_pairs"], err = prtPairs(c); err != nil {
+			return err
+		}
+	}
+	o, err := create(c, resPort, attrs)
+	if err != nil {
+		return err
+	}
+	if o, err = snTagged(c, resPort, o); err != nil {
+		return err
+	}
+	return c.PrintObj(o)
 }
 
-func trunkSubports(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		if m, ok := v.(M); ok {
-			v = m["sub_ports"]
-		}
-		return output.FormatListOfDicts(app.Slice(v))
-	}, M: func(v any) any {
-		if m, ok := v.(M); ok {
-			v = m["sub_ports"]
-		}
-		if v == nil {
-			return []any{}
-		}
-		return v
-	}}
-}
-
-func portList(c *app.Ctx) (any, error) {
-	a := c.Args
-	fields := []string{"id", "name", "mac_address", "fixed_ips", "status"}
-	hdrs := []string{"ID", "Name", "MAC Address", "Fixed IP Addresses", "Status"}
-	if a.Bool("long") {
-		fields = append(fields, "security_groups", "device_owner", "tags", "trunk_details")
-		hdrs = append(hdrs, "Security Groups", "Device Owner", "Tags", "Trunk subports")
+func portList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Name", "name", "MAC Address", "mac_address", "Fixed IP Addresses", "fixed_ips", "Status", "status")
+	if c.Bool("long") {
+		cols = append(cols, cli.Cols("Security Groups", "security_groups", "Device Owner", "device_owner", "Tags", "tags",
+			"Trunk subports", "trunk_details.sub_ports")...)
 	}
 	q := url.Values{}
-	if a.IsSet("device_owner") {
-		q.Set("device_owner", a.Str("device_owner"))
-	}
-	if a.IsSet("device_id") {
-		q.Set("device_id", a.Str("device_id"))
-	}
-	if a.Truthy("router") {
-		id, err := resRouter.ID(c, a.Str("router"))
-		if err != nil {
-			return nil, err
-		}
-		q.Set("device_id", id)
-	}
-	if a.Truthy("server") {
-		s, err := c.Find(app.Finder{Svc: "compute", Path: "/servers", ListPath: "/servers/detail", Key: "server", ListKey: "servers", Resource: "Server", NameFilter: "name"}, a.Str("server"))
-		if err != nil {
-			return nil, err
-		}
-		q.Set("device_id", app.Str(s["id"]))
-	}
-	if a.Truthy("host") {
-		q.Set("binding:host_id", a.Str("host"))
-	}
-	if a.Truthy("network") {
-		id, err := resNetwork.ID(c, a.Str("network"))
-		if err != nil {
-			return nil, err
-		}
-		q.Set("network_id", id)
-	}
-	for _, k := range []string{"mac_address", "status", "name"} {
-		if a.Truthy(k) {
-			q.Set(k, a.Str(k))
+	for flag, key := range map[string]string{"name": "name", "device-owner": "device_owner", "device-id": "device_id",
+		"host": "binding:host_id", "mac-address": "mac_address", "status": "status"} {
+		if v := c.Str(flag); v != "" {
+			q.Set(key, v)
 		}
 	}
-	if a.Truthy("project") {
-		id, err := projectID(c)
+	for flag, r := range map[string]cli.Res{"router": resRouter, "server": prtServer, "network": resNetwork} {
+		if v := c.Str(flag); v != "" {
+			id, err := c.FindID(r, v)
+			if err != nil {
+				return err
+			}
+			key := "device_id"
+			if flag == "network" {
+				key = "network_id"
+			}
+			q.Set(key, id)
+		}
+	}
+	for _, sg := range c.List("security-group") {
+		id, err := c.FindID(resSecGroup, sg)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		q.Add("security_groups", id)
+	}
+	specs, err := snSpecs(c, "fixed-ip", "subnet", "ip-address", "ip-substring")
+	if err != nil {
+		return err
+	}
+	for _, s := range specs {
+		if v := s["subnet"]; v != "" {
+			id, err := c.FindID(resSubnet, v)
+			if err != nil {
+				return err
+			}
+			q.Add("fixed_ips", "subnet_id="+id)
+		}
+		if v := s["ip-address"]; v != "" {
+			q.Add("fixed_ips", "ip_address="+v)
+		}
+		if v := s["ip-substring"]; v != "" {
+			q.Add("fixed_ips", "ip_address_substr="+v)
+		}
+	}
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
+		if err != nil {
+			return err
 		}
 		q.Set("project_id", id)
 	}
-	if a.Truthy("fixed_ip") {
-		for _, spec := range a.DictList("fixed_ip") {
-			if s, ok := spec["subnet"]; ok && app.Truthy(s) {
-				id, err := resSubnet.ID(c, app.Str(s))
-				if err != nil {
-					return nil, err
-				}
-				q.Add("fixed_ips", "subnet_id="+id)
-			}
-			if v, ok := spec["ip-address"]; ok {
-				q.Add("fixed_ips", "ip_address="+app.Str(v))
-			}
-			if v, ok := spec["ip-substring"]; ok {
-				q.Add("fixed_ips", "ip_address_substr="+app.Str(v))
-			}
-		}
-	}
-	for _, sg := range a.List("security_groups") {
-		q.Add("security_groups", sg)
-	}
 	tagFilters(c, q)
-	for _, f := range fields {
-		q.Add("fields", f)
-	}
-	data, err := resPort.ListObjs(c, q)
+	fields(q, cols)
+	items, err := c.GetAll(svc, "/ports", "ports", q)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var cols []app.Col
-	for i, f := range fields {
-		if f == "security_groups" {
-			f = "security_group_ids"
-		}
-		fm := portFmt[f]
-		if f == "trunk_details" {
-			fm = trunkSubports
-		}
-		cols = append(cols, app.Col{Header: hdrs[i], Key: f, Fmt: fm})
-	}
-	return List(data, cols), nil
+	return c.PrintList(items, cols)
 }
 
-func portSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	ips, err := prepareFixedIPs(c)
-	if err != nil {
-		return nil, err
-	}
-	o, err := resPort.Find(c, a.Str("port"))
-	if err != nil {
-		return nil, err
-	}
-	d := app.SDK("network.Port", o)
+func portSet(c *cli.Ctx) error {
 	attrs, err := portAttrs(c)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if a.Bool("no_binding_profile") {
-		attrs["binding:profile"] = M{}
-	}
-	if bp := a.Dict("binding_profile"); len(bp) > 0 {
-		cur, ok := attrs["binding:profile"].(M)
-		if !ok {
-			cur = M{}
-			for k, v := range app.ToMapAny(d["binding_profile"]) {
-				cur[k] = v
-			}
+	appends := func(flag, no string) bool { return c.Has(flag) && !c.Bool(no) }
+	need := c.Has("tag") || c.Has("no-tag") || appends("fixed-ip", "no-fixed-ip") || appends("binding-profile", "no-binding-profile") ||
+		appends("security-group", "no-security-group") || appends("allowed-address", "no-allowed-address")
+	var o M
+	var id string
+	if need {
+		if o, err = c.Find(resPort, c.Arg("port")); err != nil {
+			return err
 		}
-		for k, v := range bp {
-			cur[k] = v
+		id = cli.S(o["id"])
+	} else if id, err = c.FindID(resPort, c.Arg("port")); err != nil {
+		return err
+	}
+	cur := func(key, no string) []any {
+		if c.Bool(no) {
+			return []any{}
 		}
-		attrs["binding:profile"] = cur
+		l, _ := o[key].([]any)
+		return l
 	}
-	if a.Bool("no_fixed_ip") {
-		attrs["fixed_ips"] = []any{}
-	}
-	if len(ips) > 0 {
-		cur, ok := attrs["fixed_ips"].([]any)
-		if !ok {
-			cur = []any{}
-			for _, ip := range app.Slice(d["fixed_ips"]) {
-				if app.Truthy(ip) {
-					cur = append(cur, ip)
-				}
-			}
-		}
-		attrs["fixed_ips"] = append(cur, ips...)
-	}
-	if a.Bool("no_security_group") {
-		attrs["security_groups"] = []any{}
-	}
-	if sgs := a.List("security_groups"); len(sgs) > 0 {
-		cur, ok := attrs["security_groups"].([]any)
-		if !ok {
-			cur = append([]any{}, app.Slice(d["security_group_ids"])...)
-		}
-		for _, sg := range sgs {
-			id, err := resSecGroup.ID(c, sg)
-			if err != nil {
-				return nil, err
-			}
-			cur = append(cur, id)
-		}
-		attrs["security_groups"] = cur
-	}
-	if a.Bool("no_allowed_address_pair") {
-		attrs["allowed_address_pairs"] = []any{}
-	}
-	if ap := addressPairs(c); len(ap) > 0 {
-		cur, ok := attrs["allowed_address_pairs"].([]any)
-		if !ok {
-			cur = []any{}
-			for _, x := range app.Slice(d["allowed_address_pairs"]) {
-				if app.Truthy(x) {
-					cur = append(cur, x)
-				}
-			}
-		}
-		attrs["allowed_address_pairs"] = append(cur, ap...)
-	}
-	if do := dhcpOptions(c); len(do) > 0 {
-		attrs["extra_dhcp_opts"] = do
-	}
-	setIfTruthy(c, attrs, "data_plane_status", "data_plane_status")
-	if len(a.Dict("hint")) > 0 {
-		h, err := portHints(c)
+	if c.Has("fixed-ip") || c.Bool("no-fixed-ip") {
+		ips, err := prtFixedIPs(c)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		attrs["hints"] = h
+		attrs["fixed_ips"] = append(cur("fixed_ips", "no-fixed-ip"), ips...)
 	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
+	if c.Has("security-group") || c.Bool("no-security-group") {
+		sgs, err := prtSecGroups(c)
+		if err != nil {
+			return err
+		}
+		attrs["security_groups"] = append(cur("security_groups", "no-security-group"), sgs...)
 	}
-	merge(attrs, ep)
+	if c.Has("allowed-address") || c.Bool("no-allowed-address") {
+		pairs, err := prtPairs(c)
+		if err != nil {
+			return err
+		}
+		attrs["allowed_address_pairs"] = append(cur("allowed_address_pairs", "no-allowed-address"), pairs...)
+	}
+	if c.Has("binding-profile") || c.Bool("no-binding-profile") {
+		base := cli.Sub(o, "binding:profile")
+		if c.Bool("no-binding-profile") {
+			base = nil
+		}
+		if attrs["binding:profile"], err = prtProfile(c, base); err != nil {
+			return err
+		}
+	}
 	if len(attrs) > 0 {
-		if _, err := resPort.Update(c, app.Str(o["id"]), attrs); err != nil {
-			return nil, err
+		if _, err := update(c, resPort, id, attrs); err != nil {
+			return err
 		}
 	}
-	return nil, updateTagsForSet(c, "/ports/"+app.Str(o["id"]), o)
+	if o == nil {
+		return nil
+	}
+	return applyTags(c, resPort.Path+"/"+id, o, false)
 }
 
-func reprEq(a, b any) bool { return output.PyRepr(a) == output.PyRepr(b) }
-
-func portUnset(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := resPort.Find(c, a.Str("port"))
+func portUnset(c *cli.Ctx) error {
+	o, err := c.Find(resPort, c.Arg("port"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d := app.SDK("network.Port", o)
-	ips, err := prepareFixedIPs(c)
-	if err != nil {
-		return nil, err
-	}
+	id := cli.S(o["id"])
 	attrs := M{}
-	remove := func(cur []any, items []any, msg string) ([]any, error) {
-		out := append([]any{}, cur...)
-		for _, it := range items {
-			idx := -1
-			for i, x := range out {
-				if reprEq(x, it) {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				return nil, app.Errorf(msg, output.PyStr(it))
-			}
-			out = append(out[:idx], out[idx+1:]...)
-		}
-		return out, nil
+	ips, err := prtFixedIPs(c)
+	if err != nil {
+		return err
 	}
-	if len(ips) > 0 {
-		l, err := remove(app.Slice(d["fixed_ips"]), ips, "Port does not contain fixed-ip %s")
+	pairs, err := prtPairs(c)
+	if err != nil {
+		return err
+	}
+	sgs, err := prtSecGroups(c)
+	if err != nil {
+		return err
+	}
+	for _, x := range []struct {
+		key, what string
+		items     []any
+	}{
+		{"fixed_ips", "fixed IP", ips},
+		{"allowed_address_pairs", "allowed address pair", pairs},
+		{"security_groups", "security group", sgs},
+	} {
+		if len(x.items) == 0 {
+			continue
+		}
+		l, err := snRemove(o[x.key], x.items)
 		if err != nil {
-			return nil, err
+			return cli.Errorf("port has no %s %s", x.what, err)
 		}
-		attrs["fixed_ips"] = l
+		attrs[x.key] = l
 	}
-	if keys := a.List("binding_profile"); len(keys) > 0 {
-		bp := M{}
-		for k, v := range app.ToMapAny(d["binding_profile"]) {
-			bp[k] = v
+	if keys := c.List("binding-profile"); len(keys) > 0 {
+		p := M{}
+		for k, v := range cli.Sub(o, "binding:profile") {
+			p[k] = v
 		}
 		for _, k := range keys {
-			if _, ok := bp[k]; !ok {
-				return nil, app.Errorf("Port does not contain binding-profile %s", k)
+			if _, ok := p[k]; !ok {
+				return cli.Errorf("port has no binding:profile key %s", k)
 			}
-			delete(bp, k)
+			delete(p, k)
 		}
-		attrs["binding:profile"] = bp
+		attrs["binding:profile"] = p
 	}
-	if sgs := a.List("security_groups"); len(sgs) > 0 {
-		var ids []any
-		for _, sg := range sgs {
-			id, err := resSecGroup.ID(c, sg)
-			if err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
-		cur := app.Slice(d["security_group_ids"])
-		out := append([]any{}, cur...)
-		for i, id := range ids {
-			idx := -1
-			for j, x := range out {
-				if app.Str(x) == app.Str(id) {
-					idx = j
-					break
-				}
-			}
-			if idx < 0 {
-				return nil, app.Errorf("Port does not contain security group %s", sgs[i])
-			}
-			out = append(out[:idx], out[idx+1:]...)
-		}
-		attrs["security_groups"] = out
-	}
-	if ap := addressPairs(c); len(ap) > 0 {
-		l, err := remove(app.Slice(d["allowed_address_pairs"]), ap, "Port does not contain allowed-address-pair %s")
-		if err != nil {
-			return nil, err
-		}
-		attrs["allowed_address_pairs"] = l
-	}
-	for _, x := range [][2]string{{"qos_policy", "qos_policy_id"}, {"data_plane_status", "data_plane_status"}, {"numa_policy", "numa_affinity_policy"}, {"host", "binding:host_id"}, {"hints", "hints"}} {
-		if a.Bool(x[0]) {
-			attrs[x[1]] = nil
+	for flag, key := range map[string]string{"qos-policy": "qos_policy_id", "data-plane-status": "data_plane_status",
+		"numa-policy": "numa_affinity_policy", "host": "binding:host_id", "hints": "hints"} {
+		if c.Bool(flag) {
+			attrs[key] = nil
 		}
 	}
-	if a.Bool("device") {
+	if c.Bool("device") {
 		attrs["device_id"] = ""
 	}
-	if a.Bool("device_owner") {
+	if c.Bool("device-owner") {
 		attrs["device_owner"] = ""
 	}
-	ep, err := extraProps(c, true)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
 	if len(attrs) > 0 {
-		if _, err := resPort.Update(c, app.Str(o["id"]), attrs); err != nil {
-			return nil, err
+		if _, err := update(c, resPort, id, attrs); err != nil {
+			return err
 		}
 	}
-	return nil, updateTagsForUnset(c, "/ports/"+app.Str(o["id"]), o)
+	return applyTags(c, resPort.Path+"/"+id, o, true)
 }
-
-var _ = strings.TrimSpace

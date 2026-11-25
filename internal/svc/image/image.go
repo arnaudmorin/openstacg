@@ -1,10 +1,8 @@
-// Package image implements the Image v2 (Glance) commands.
+// Package image implements the Image API v2 commands
+// (https://docs.openstack.org/api-ref/image/v2/).
 package image
 
 import (
-	"crypto/md5"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,958 +10,700 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/cloud"
-	"gopenstackclient/internal/output"
-	"gopenstackclient/internal/spec"
+	"github.com/arnaudmorin/openstacg/internal/cli"
+	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
-type M = app.M
+type M = cli.M
 
 const svc = "image"
 
-var fImage = app.Finder{Svc: svc, Path: "/images", ListKey: "images", Resource: "Image", NameFilter: "name"}
+var (
+	resImage  = cli.Res{Svc: svc, Path: "/images", ListKey: "images", Name: "image"}
+	resVolume = cli.Res{Svc: "volume", Path: "/volumes", Key: "volume", ListKey: "volumes", Name: "volume", ListPath: "/volumes/detail"}
+)
 
-var imageFields = map[string]bool{"status": true, "name": true, "container_format": true, "created_at": true, "size": true, "disk_format": true, "updated_at": true,
-	"visibility": true, "min_disk": true, "protected": true, "id": true, "file": true, "checksum": true, "owner": true, "virtual_size": true, "min_ram": true,
-	"schema": true, "is_hidden": true, "hash_algo": true, "hash_value": true}
+var (
+	containerFormats = []string{"ami", "ari", "aki", "bare", "docker", "ova", "ovf"}
+	diskFormats      = []string{"ami", "ari", "aki", "vhd", "vmdk", "raw", "qcow2", "vhdx", "vdi", "iso", "ploop"}
+	visFlags         = []string{"public", "private", "community", "shared"}
+)
 
-// FormatImage mimics openstackclient.image.v2.image._format_image
-// (to_dict(ignore_none=True, original_names=True): SDK attributes in
-// declaration order, then unknown attributes stored as properties).
-func FormatImage(raw M, human bool) map[string]any {
-	info := map[string]any{}
-	props := M{}
-	var propOrder []string
-	var keys []string
-	known := map[string]bool{}
-	for _, a := range spec.SDK("image.Image").Attrs {
-		name, _ := a[1].(string)
-		if !known[name] {
-			known[name] = true
-			keys = append(keys, name)
-		}
+func imageFlags() []cli.Flag {
+	return []cli.Flag{
+		cli.Int("min-disk", "Minimum disk size needed to boot the image, in GiB"),
+		cli.Int("min-ram", "Minimum RAM size needed to boot the image, in MiB"),
+		cli.Bool("protected", "Prevent the image from being deleted"),
+		cli.Bool("unprotected", "Allow the image to be deleted"),
+		cli.Bool("public", "Image is visible to all users"),
+		cli.Bool("private", "Image is only visible to the owner"),
+		cli.Bool("community", "Image is usable by all users but only listed for the owner"),
+		cli.Bool("shared", "Image is visible to the owner and image members"),
+		cli.KV("property", "Set a property on the image"),
+		cli.List("tag", "Set a tag on the image"),
+		cli.Str("project", "Owner project (name or ID)"),
+		cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
 	}
-	for _, k := range output.KeysInOrder(raw) {
-		if !known[k] && k != "self" {
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range keys {
-		v, ok := raw[k]
-		if !ok || v == nil {
-			continue
-		}
-		switch {
-		case imageFields[k]:
-			info[k] = v
-		case k == "tags":
-		case k == "location":
-		default:
-			props[k] = v
-			propOrder = append(propOrder, k)
-		}
-	}
-	if human {
-		info["size"] = output.FormatSize(raw["size"])
-	}
-	tags := raw["tags"]
-	if tags == nil {
-		tags = []any{}
-	}
-	info["tags"] = app.FList(tags)
-	if len(props) > 0 {
-		output.RegisterOrder(props, propOrder)
-		info["properties"] = app.FDict(props)
-	}
-	return info
 }
 
-// pyQuote mimics urllib.parse.quote(s, safe=”) used by openstacksdk.
-func pyQuote(s string) string {
-	var b strings.Builder
-	for _, c := range []byte(s) {
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' || c == '~' {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
-func findImage(c *app.Ctx, name string) (M, error) { return c.Find(fImage, name) }
+var imageExcl = [][]string{{"protected", "unprotected"}, visFlags}
 
 func init() {
-	r := app.Register
-	r("image add project", imageAddProject)
-	r("image create", imageCreate)
-	r("image delete", imageDelete)
-	r("image list", imageList)
-	r("image member list", imageMemberList)
-	r("image member get", imageMemberGet)
-	r("image remove project", imageRemoveProject)
-	r("image save", imageSave)
-	r("image set", imageSet)
-	r("image show", imageShow)
-	r("image unset", imageUnset)
-	r("image stage", imageStage)
-	r("image import", imageImport)
-	r("image import info", imageImportInfo)
-	r("image stores list", imageStoresList)
-	r("server image create", serverImageCreate)
-	r("server backup create", serverBackupCreate)
+	imgArg := func(help string) []cli.Arg { return []cli.Arg{cli.Pos("image", help)} }
+	cli.Register("image",
+		cli.Cmd{
+			Name: "image create", Help: "Create an image, optionally uploading data", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "New image name")},
+			Flags: append(imageFlags(),
+				cli.Str("id", "Image ID to reserve"),
+				cli.Str("container-format", "Container format").OneOf(containerFormats...).Def("bare"),
+				cli.Str("disk-format", "Disk format").OneOf(diskFormats...).Def("raw"),
+				cli.Str("file", "Upload image data from this local file (default: stdin when piped)"),
+				cli.Str("volume", "Create the image from a volume (name or ID)"),
+				cli.Bool("force", "Upload the volume even if it is in use (with --volume)"),
+				cli.Bool("progress", "Show upload progress"),
+				cli.Bool("import", "Upload with the image import workflow (glance-direct)"),
+			),
+			Excl: append(imageExcl, []string{"file", "volume"}),
+			Run:  imageCreate,
+		},
+		cli.Cmd{
+			Name: "image delete", Help: "Delete images",
+			Args:  []cli.Arg{cli.PosMany("image", "Image (name or ID)")},
+			Flags: []cli.Flag{cli.Str("store", "Only delete the image data from this store")},
+			Run:   imageDelete,
+		},
+		cli.Cmd{
+			Name: "image list", Help: "List images", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Bool("public", "List only public images"),
+				cli.Bool("private", "List only private images"),
+				cli.Bool("community", "List only community images"),
+				cli.Bool("shared", "List only shared images"),
+				cli.Bool("all", "List images of all visibilities"),
+				cli.KV("property", "Filter on a property"),
+				cli.Str("name", "Filter by name"),
+				cli.Str("status", "Filter by status"),
+				cli.Str("member-status", "Filter by member status").OneOf("accepted", "pending", "rejected", "all"),
+				cli.Str("project", "Filter by owner project (name or ID)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.List("tag", "Filter by tag"),
+				cli.Bool("hidden", "List hidden images"),
+				cli.Bool("long", "List more fields"),
+				cli.Str("sort", "Sort keys and directions, e.g. name:asc,size:desc").Def("name:asc"),
+				cli.Int("limit", "Maximum number of images to return"),
+				cli.Str("marker", "List images after this one (name or ID)"),
+			},
+			Excl: [][]string{append(visFlags, "all")},
+			Run:  imageList,
+		},
+		cli.Cmd{
+			Name: "image show", Help: "Show image details", Out: cli.OutShow,
+			Args:  imgArg("Image (name or ID)"),
+			Flags: []cli.Flag{cli.Bool("human-readable", "Print the size in a human-friendly format")},
+			Run:   imageShow,
+		},
+		cli.Cmd{
+			Name: "image set", Help: "Set image properties",
+			Args: imgArg("Image (name or ID)"),
+			Flags: append(imageFlags(),
+				cli.Str("name", "New image name"),
+				cli.Str("container-format", "Container format").OneOf(containerFormats...),
+				cli.Str("disk-format", "Disk format").OneOf(diskFormats...),
+				cli.Str("architecture", "Operating system architecture"),
+				cli.Str("instance-id", "ID of the server used to create this image"),
+				cli.Str("kernel-id", "ID of the kernel image used to boot this image"),
+				cli.Str("ramdisk-id", "ID of the ramdisk image used to boot this image"),
+				cli.Str("os-distro", "Operating system distribution name"),
+				cli.Str("os-version", "Operating system distribution version"),
+				cli.Bool("deactivate", "Deactivate the image"),
+				cli.Bool("activate", "Reactivate the image"),
+				cli.Bool("accept", "Accept the membership of --project (default: current project)"),
+				cli.Bool("reject", "Reject the membership of --project (default: current project)"),
+				cli.Bool("pending", "Reset the membership of --project (default: current project) to pending"),
+				cli.Bool("hidden", "Hide the image from default listings"),
+				cli.Bool("unhidden", "Unhide the image"),
+			),
+			Excl: append(imageExcl, []string{"deactivate", "activate"}, []string{"accept", "reject", "pending"}, []string{"hidden", "unhidden"}),
+			Run:  imageSet,
+		},
+		cli.Cmd{
+			Name: "image unset", Help: "Unset image tags and properties",
+			Args: imgArg("Image (name or ID)"),
+			Flags: []cli.Flag{
+				cli.List("tag", "Tag to remove"),
+				cli.List("property", "Property to remove").Meta("<key>"),
+			},
+			Run: imageUnset,
+		},
+		cli.Cmd{
+			Name: "image save", Help: "Download image data",
+			Args: imgArg("Image (name or ID)"),
+			Flags: []cli.Flag{
+				cli.Str("file", "Output file (default: stdout)"),
+				cli.Int("chunk-size", "Copy buffer size in bytes").Def("65536"),
+			},
+			Run: imageSave,
+		},
+		cli.Cmd{
+			Name: "image stage", Help: "Upload image data to the staging area",
+			Args: imgArg("Image (name or ID)"),
+			Flags: []cli.Flag{
+				cli.Str("file", "Local file to upload (default: stdin when piped)"),
+				cli.Bool("progress", "Show upload progress"),
+			},
+			Run: imageStage,
+		},
+		cli.Cmd{
+			Name: "image import", Help: "Start the import of an image", Out: cli.OutShow,
+			Args: imgArg("Image (name or ID)"),
+			Flags: []cli.Flag{
+				cli.Str("method", "Import method").OneOf("glance-direct", "web-download", "glance-download", "copy-image").Def("glance-direct"),
+				cli.Str("uri", "URI to download the image from (web-download)"),
+				cli.Str("remote-image", "Remote image ID (glance-download)"),
+				cli.Str("remote-region", "Remote region (glance-download)"),
+				cli.Str("remote-service-interface", "Remote glance interface (glance-download)"),
+				cli.List("store", "Store to import the image to"),
+				cli.Bool("all-stores", "Import the image to all stores"),
+				cli.Bool("allow-failure", "Keep going if a store fails (default)"),
+				cli.Bool("disallow-failure", "Revert the import if a store fails"),
+				cli.Bool("wait", "Wait for the import to complete"),
+			},
+			Excl: [][]string{{"store", "all-stores"}, {"allow-failure", "disallow-failure"}},
+			Run:  imageImport,
+		},
+		cli.Cmd{
+			Name: "image import info", Help: "Show the available import methods", Out: cli.OutShow,
+			Run: func(c *cli.Ctx) error {
+				m, err := c.Get(svc, "/info/import", nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintPairs("import-methods", cli.Dig(m, "import-methods", "value"))
+			},
+		},
+		cli.Cmd{
+			Name: "image stores list", Help: "List the image stores", Out: cli.OutList,
+			Flags: []cli.Flag{cli.Bool("detail", "Show store details (admin only)")},
+			Run:   storesList,
+		},
+	)
+	registerExtra()
 }
 
-func projectID(c *app.Ctx, name, domain string) (string, error) {
-	q := url.Values{}
-	if domain != "" {
-		d, err := c.Find(app.Finder{Svc: "identity", Path: "/domains", Key: "domain", ListKey: "domains", Resource: "domain", OSCStyle: true, NameFilter: "name"}, domain)
+func imageAttrs(c *cli.Ctx, attrs M) error {
+	for flag, key := range map[string]string{"name": "name", "container-format": "container_format", "disk-format": "disk_format",
+		"architecture": "architecture", "instance-id": "instance_id", "kernel-id": "kernel_id", "ramdisk-id": "ramdisk_id",
+		"os-distro": "os_distro", "os-version": "os_version", "id": "id"} {
+		if c.Has(flag) {
+			attrs[key] = c.Str(flag)
+		}
+	}
+	for flag, key := range map[string]string{"min-disk": "min_disk", "min-ram": "min_ram"} {
+		if c.Has(flag) {
+			attrs[key] = c.Int(flag)
+		}
+	}
+	for k, v := range c.KV("property") {
+		attrs[k] = v
+	}
+	for _, v := range visFlags {
+		if c.Bool(v) {
+			attrs["visibility"] = v
+		}
+	}
+	if c.Bool("protected") || c.Bool("unprotected") {
+		attrs["protected"] = c.Bool("protected")
+	}
+	if c.Bool("hidden") || c.Bool("unhidden") {
+		attrs["os_hidden"] = c.Bool("hidden")
+	}
+	if c.Has("project") && !(c.Bool("accept") || c.Bool("reject") || c.Bool("pending")) {
+		id, err := c.ProjectFlag("project")
 		if err != nil {
-			return "", err
+			return err
 		}
-		q.Set("domain_id", app.Str(d["id"]))
+		attrs["owner"] = id
 	}
-	p, err := c.Find(app.Finder{Svc: "identity", Path: "/projects", Key: "project", ListKey: "projects", Resource: "project", OSCStyle: true, NameFilter: "name", Query: q}, name)
+	return nil
+}
+
+func imageCreate(c *cli.Ctx) error {
+	if c.Has("volume") {
+		return createFromVolume(c)
+	}
+	attrs := M{"name": c.Arg("name"), "container_format": c.Str("container-format"), "disk_format": c.Str("disk-format")}
+	if err := imageAttrs(c, attrs); err != nil {
+		return err
+	}
+	if tags := c.List("tag"); tags != nil {
+		attrs["tags"] = tags
+	}
+	rd, size, err := source(c)
 	if err != nil {
-		if he, ok := err.(*cloud.HTTPError); ok && he.Status == 403 {
-			return name, nil
+		return err
+	}
+	im, err := c.Post(svc, "/images", attrs)
+	if err != nil {
+		if rd != nil {
+			rd.Close()
 		}
-		return "", err
+		return err
 	}
-	return app.Str(p["id"]), nil
+	if rd == nil {
+		return c.PrintObj(im)
+	}
+	defer rd.Close()
+	id := cli.S(im["id"])
+	if c.Bool("import") {
+		if err := upload(c, "/images/"+id+"/stage", rd, size); err != nil {
+			return err
+		}
+		if _, err := c.Post(svc, "/images/"+id+"/import", M{"method": M{"name": "glance-direct"}}); err != nil {
+			return err
+		}
+	} else if err := upload(c, "/images/"+id+"/file", rd, size); err != nil {
+		return err
+	}
+	if im, err = c.Get(svc, "/images/"+id, nil); err != nil {
+		return err
+	}
+	return c.PrintObj(im)
 }
 
-func memberShow(o M, imageID any) any {
-	d := app.SDK("image.Member", o)
-	d["image_id"] = imageID
-	if d["member_id"] == nil {
-		d["member_id"] = o["member_id"]
+func createFromVolume(c *cli.Ctx) error {
+	for _, f := range []string{"id", "min-disk", "min-ram", "file", "progress", "property", "tag", "project", "import"} {
+		if c.Has(f) {
+			return cli.Errorf("--%s cannot be used with --volume", f)
+		}
 	}
-	return app.SDKShow(d, map[string]string{"image_id": "image_id"}, []string{"id", "location", "name"}, nil)
+	vid, err := c.FindID(resVolume, c.Str("volume"))
+	if err != nil {
+		return err
+	}
+	body := M{"image_name": c.Arg("name"), "force": c.Bool("force"), "disk_format": c.Str("disk-format"), "container_format": c.Str("container-format")}
+	attrs := M{}
+	if err := imageAttrs(c, attrs); err != nil {
+		return err
+	}
+	if v, ok := attrs["visibility"]; ok {
+		body["visibility"] = v
+	}
+	if v, ok := attrs["protected"]; ok {
+		body["protected"] = v
+	}
+	if len(body) > 4 {
+		if err := c.RequireMV("volume", "3.1", "--public/--private/--community/--shared/--protected"); err != nil {
+			return err
+		}
+	}
+	m, err := c.Post("volume", "/volumes/"+vid+"/action", M{"os-volume_upload_image": body})
+	if err != nil {
+		return err
+	}
+	return c.PrintObj(cli.Sub(m, "os-volume_upload_image"))
 }
 
-func imageAddProject(c *app.Ctx) (any, error) {
-	a := c.Args
-	pid, err := projectID(c, a.Str("project"), a.Str("project_domain"))
-	if err != nil {
-		return nil, err
+func imageDelete(c *cli.Ctx) error {
+	store := c.Str("store")
+	if store == "" {
+		return c.DeleteAll(resImage, c.Args("image"))
 	}
-	im, err := findImage(c, a.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	o, err := c.Post(svc, "/images/"+app.Str(im["id"])+"/members", M{"member": pid})
-	if err != nil {
-		return nil, err
-	}
-	if o["member_id"] == nil && o["member"] == nil {
-		o["member"] = pid
-	}
-	return memberShow(o, im["id"]), nil
+	return c.Each(c.Args("image"), "image", func(ref string) error {
+		id, err := c.FindID(resImage, ref)
+		if err != nil {
+			return err
+		}
+		return c.Delete(svc, "/stores/"+url.PathEscape(store)+"/"+id)
+	})
 }
 
-func readerFor(c *app.Ctx) (io.ReadCloser, int64, error) {
-	if fn := c.Args.Str("filename"); fn != "" {
+func imageList(c *cli.Ctx) error {
+	q := url.Values{}
+	for _, v := range append(visFlags, "all") {
+		if c.Bool(v) {
+			q.Set("visibility", v)
+		}
+	}
+	for flag, key := range map[string]string{"name": "name", "status": "status", "member-status": "member_status", "sort": "sort"} {
+		if v := c.Str(flag); v != "" {
+			q.Set(key, v)
+		}
+	}
+	for k, v := range c.KV("property") {
+		q.Set(k, v)
+	}
+	for _, t := range c.List("tag") {
+		q.Add("tag", t)
+	}
+	if c.Bool("hidden") {
+		q.Set("os_hidden", "true")
+	}
+	if c.Has("project") {
+		id, err := c.ProjectFlag("project")
+		if err != nil {
+			return err
+		}
+		q.Set("owner", id)
+	}
+	if c.Has("marker") {
+		id, err := c.FindID(resImage, c.Str("marker"))
+		if err != nil {
+			return err
+		}
+		q.Set("marker", id)
+	}
+	get := c.GetAll
+	if c.Has("limit") {
+		q.Set("limit", c.Str("limit"))
+		get = c.GetPage
+	}
+	items, err := get(svc, "/images", "images", q)
+	if err != nil {
+		return err
+	}
+	cols := cli.Cols("ID", "id", "Name", "name", "Status", "status")
+	if c.Bool("long") {
+		cols = cli.Cols("ID", "id", "Name", "name", "Disk Format", "disk_format", "Container Format", "container_format",
+			"Size", "size", "Checksum", "checksum", "Status", "status", "Visibility", "visibility", "Protected", "protected",
+			"Project", "owner", "Hash Algorithm", "os_hash_algo", "Hash Value", "os_hash_value", "Tags", "tags")
+	}
+	return c.PrintList(items, cols)
+}
+
+func imageShow(c *cli.Ctx) error {
+	im, err := c.Find(resImage, c.Arg("image"))
+	if err != nil {
+		return err
+	}
+	if c.Bool("human-readable") && im["size"] != nil {
+		im["size"] = humanSize(im["size"])
+	}
+	return c.PrintObj(im)
+}
+
+func humanSize(v any) string {
+	var n float64
+	fmt.Sscan(cli.S(v), &n)
+	units := []string{"", "K", "M", "G", "T", "P"}
+	i := 0
+	for n >= 1024 && i < len(units)-1 {
+		n /= 1024
+		i++
+	}
+	s := strings.TrimSuffix(fmt.Sprintf("%.1f", n), ".0")
+	return s + units[i]
+}
+
+var ptrEscape = strings.NewReplacer("~", "~0", "/", "~1")
+
+func op(im M, key string, v any) M {
+	o := "add"
+	if _, ok := im[key]; ok {
+		o = "replace"
+	}
+	return M{"op": o, "path": "/" + ptrEscape.Replace(key), "value": v}
+}
+
+func patch(c *cli.Ctx, id string, ops []M) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(ops)
+	if err != nil {
+		return err
+	}
+	_, err = c.Do(svc, cloud.Req{Method: "PATCH", URL: "/images/" + id, Body: b, CT: "application/openstack-images-v2.1-json-patch"})
+	return err
+}
+
+func strs(v any) []string {
+	l, _ := v.([]any)
+	out := make([]string, len(l))
+	for i, x := range l {
+		out[i] = cli.S(x)
+	}
+	return out
+}
+
+func imageSet(c *cli.Ctx) error {
+	attrs := M{}
+	if err := imageAttrs(c, attrs); err != nil {
+		return err
+	}
+	tags := c.List("tag")
+	var im M
+	var id string
+	var err error
+	if len(attrs) > 0 || len(tags) > 0 {
+		if im, err = c.Find(resImage, c.Arg("image")); err != nil {
+			return err
+		}
+		id = cli.S(im["id"])
+	} else if id, err = c.FindID(resImage, c.Arg("image")); err != nil {
+		return err
+	}
+	if c.Bool("deactivate") {
+		if _, err := c.Post(svc, "/images/"+id+"/actions/deactivate", nil); err != nil {
+			return err
+		}
+	}
+	if c.Bool("activate") {
+		if _, err := c.Post(svc, "/images/"+id+"/actions/reactivate", nil); err != nil {
+			return err
+		}
+	}
+	for _, st := range []string{"accept", "reject", "pending"} {
+		if !c.Bool(st) {
+			continue
+		}
+		member, err := c.ProjectFlag("project")
+		if err != nil {
+			return err
+		}
+		if member == "" {
+			s, err := c.Session()
+			if err != nil {
+				return err
+			}
+			member = s.ProjectID()
+		}
+		status := map[string]string{"accept": "accepted", "reject": "rejected", "pending": "pending"}[st]
+		if _, err := c.Put(svc, "/images/"+id+"/members/"+member, M{"status": status}); err != nil {
+			return err
+		}
+	}
+	var ops []M
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		ops = append(ops, op(im, k, attrs[k]))
+	}
+	if len(tags) > 0 {
+		cur := strs(im["tags"])
+		seen := map[string]bool{}
+		for _, t := range cur {
+			seen[t] = true
+		}
+		for _, t := range tags {
+			if !seen[t] {
+				seen[t] = true
+				cur = append(cur, t)
+			}
+		}
+		ops = append(ops, op(im, "tags", cur))
+	}
+	return patch(c, id, ops)
+}
+
+func imageUnset(c *cli.Ctx) error {
+	im, err := c.Find(resImage, c.Arg("image"))
+	if err != nil {
+		return err
+	}
+	var ops []M
+	var missing []string
+	for _, k := range c.List("property") {
+		if _, ok := im[k]; ok {
+			ops = append(ops, M{"op": "remove", "path": "/" + ptrEscape.Replace(k)})
+		} else {
+			missing = append(missing, "property "+k)
+		}
+	}
+	if drop := c.List("tag"); len(drop) > 0 {
+		rm := map[string]bool{}
+		for _, t := range drop {
+			rm[t] = true
+		}
+		keep := []string{}
+		for _, t := range strs(im["tags"]) {
+			if rm[t] {
+				delete(rm, t)
+			} else {
+				keep = append(keep, t)
+			}
+		}
+		for _, t := range drop {
+			if rm[t] {
+				missing = append(missing, "tag "+t)
+			}
+		}
+		if len(keep) < len(strs(im["tags"])) {
+			ops = append(ops, op(im, "tags", keep))
+		}
+	}
+	if err := patch(c, cli.S(im["id"]), ops); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return cli.Errorf("image %s has no %s", c.Arg("image"), strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func imageSave(c *cli.Ctx) error {
+	id, err := c.FindID(resImage, c.Arg("image"))
+	if err != nil {
+		return err
+	}
+	r, err := c.Do(svc, cloud.Req{Method: "GET", URL: "/images/" + id + "/file", Stream: true,
+		Headers: map[string]string{"Accept": "application/octet-stream"}})
+	if err != nil {
+		return err
+	}
+	defer r.HTTP.Body.Close()
+	if r.Status == 204 {
+		return cli.Errorf("image %s has no data", c.Arg("image"))
+	}
+	w := c.Out
+	if fn := c.Str("file"); fn != "" {
+		f, err := os.Create(fn)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w = f
+	}
+	_, err = io.CopyBuffer(w, r.HTTP.Body, make([]byte, max(c.Int("chunk-size"), 4096)))
+	return err
+}
+
+func imageStage(c *cli.Ctx) error {
+	id, err := c.FindID(resImage, c.Arg("image"))
+	if err != nil {
+		return err
+	}
+	rd, size, err := source(c)
+	if err != nil {
+		return err
+	}
+	if rd == nil {
+		return cli.Errorf("no data: use --file or pipe the data on stdin")
+	}
+	defer rd.Close()
+	return upload(c, "/images/"+id+"/stage", rd, size)
+}
+
+func source(c *cli.Ctx) (io.ReadCloser, int64, error) {
+	if fn := c.Str("file"); fn != "" {
 		f, err := os.Open(fn)
 		if err != nil {
-			return nil, 0, app.Errorf("'%s' is not a valid file", fn)
+			return nil, 0, err
 		}
-		st, _ := f.Stat()
+		st, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, 0, err
+		}
 		return f, st.Size(), nil
 	}
-	if _, err := os.Stdin.Stat(); err == nil && !cloud.IsATTY(os.Stdin) {
+	st, err := os.Stdin.Stat()
+	switch {
+	case err != nil:
+	case st.Mode().IsRegular() && st.Size() > 0:
+		return os.Stdin, st.Size(), nil
+	case st.Mode()&os.ModeNamedPipe != 0:
 		return os.Stdin, -1, nil
 	}
 	return nil, 0, nil
 }
 
-func upload(c *app.Ctx, path string, rd io.Reader, size int64) error {
-	s := c.S()
-	req := cloud.Req{Method: "PUT", URL: c.Endpoint(svc) + path, Body: rd, CT: "application/octet-stream"}
-	if size > 0 {
-		req.Length = size
+func upload(c *cli.Ctx, path string, rd io.Reader, size int64) error {
+	if c.Bool("progress") && size > 0 {
+		p := &progress{r: rd, total: size, last: -1}
+		rd = p
+		defer fmt.Fprintln(os.Stderr)
 	}
-	_, err := s.Do(req)
+	_, err := c.Do(svc, cloud.Req{Method: "PUT", URL: path, Body: rd, CT: "application/octet-stream", Length: max(size, 0)})
 	return err
 }
 
-func imageCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	for _, d := range []string{"size", "location", "copy_from", "checksum", "store"} {
-		if a.Truthy(d) {
-			return nil, app.Errorf("ERROR: --%s was given, which is an Image v1 option that is no longer supported in Image v2", strings.ReplaceAll(d, "_", "-"))
-		}
-	}
-	if a.Truthy("volume") {
-		return imageCreateFromVolume(c)
-	}
-	body := M{}
-	for _, k := range []string{"name", "id", "container_format", "disk_format", "min_disk", "min_ram", "tags", "visibility"} {
-		if a.Truthy(k) {
-			body[k] = a.Raw(k)
-		}
-	}
-	for k, v := range a.Dict("properties") {
-		body[k] = app.Str(v)
-	}
-	if a.IsSet("is_protected") {
-		body["protected"] = a.Bool("is_protected")
-	}
-	if a.IsSet("visibility") {
-		body["visibility"] = a.Str("visibility")
-	}
-	if a.Truthy("project") {
-		id, err := projectID(c, a.Str("project"), a.Str("project_domain"))
-		if err != nil {
-			return nil, err
-		}
-		body["owner"] = id
-	}
-	rd, size, err := readerFor(c)
-	if err != nil {
-		return nil, err
-	}
-	if rd != nil && a.Truthy("volume") {
-		return nil, app.Errorf("Uploading data and using container are not allowed at the same time")
-	}
-	if len(a.List("sign_key_path")) > 0 || len(a.List("sign_cert_id")) > 0 {
-		return nil, app.Errorf("Image signing is not supported by this client")
-	}
-	md5s, sha := "", ""
-	if fn := a.Str("filename"); fn != "" && !(a.Bool("progress") && size > 0) {
-		md5s, sha = fileHashes(fn)
-	}
-	body["owner_specified.openstack.md5"] = md5s
-	body["owner_specified.openstack.sha256"] = sha
-	body["owner_specified.openstack.object"] = "images/" + a.Str("name")
-	o, err := c.Post(svc, "/images", body)
-	if err != nil {
-		return nil, err
-	}
-	id := app.Str(o["id"])
-	if rd != nil {
-		defer rd.Close()
-		var r io.Reader = rd
-		if a.Bool("progress") && size > 0 {
-			r = &progressReader{r: rd, total: size, out: c.App.Stderr}
-		}
-		if a.Bool("use_import") {
-			if err := upload(c, "/images/"+id+"/stage", r, size); err != nil {
-				return nil, err
-			}
-			if _, err := c.Request(svc, "POST", "/images/"+id+"/import", M{"method": M{"name": "glance-direct"}}, nil, nil); err != nil {
-				return nil, err
-			}
-		} else if err := upload(c, "/images/"+id+"/file", r, size); err != nil {
-			return nil, err
-		}
-	}
-	im, err := c.Get(svc, "/images/"+id, nil)
-	if err != nil {
-		return nil, err
-	}
-	return app.ShowMap(FormatImage(im, false)), nil
+type progress struct {
+	r           io.Reader
+	total, done int64
+	last        int
 }
 
-func fileHashes(fn string) (string, string) {
-	f, err := os.Open(fn)
-	if err != nil {
-		return "", ""
-	}
-	defer f.Close()
-	m, h := md5.New(), sha256.New()
-	io.Copy(io.MultiWriter(m, h), f)
-	return hex.EncodeToString(m.Sum(nil)), hex.EncodeToString(h.Sum(nil))
-}
-
-type progressReader struct {
-	r     io.Reader
-	total int64
-	done  int64
-	out   io.Writer
-	last  int
-}
-
-func (p *progressReader) Read(b []byte) (int, error) {
+func (p *progress) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	p.done += int64(n)
-	pct := int(p.done * 100 / p.total)
-	if pct != p.last {
+	if pct := int(p.done * 100 / p.total); pct != p.last {
 		p.last = pct
-		fmt.Fprintf(p.out, "\r[%-50s] %d%%", strings.Repeat("=", pct/2), pct)
+		fmt.Fprintf(os.Stderr, "\r[%-50s] %d%%", strings.Repeat("=", pct/2), pct)
 	}
 	return n, err
 }
 
-func imageCreateFromVolume(c *app.Ctx) (any, error) {
-	a := c.Args
-	for _, opt := range []string{"id", "min_disk", "min_ram", "filename", "force", "progress", "sign_key_path", "sign_cert_id", "properties", "tags", "project", "use_import"} {
-		if a.Truthy(opt) {
-			name := opt
-			if opt == "use_import" {
-				name = "import"
-			}
-			if opt == "filename" {
-				name = "file"
-			}
-			c.Warn("'--%s' was given, which is not supported when creating an image from a volume. This will be an error in a future version.", name)
-		}
-	}
-	v, err := c.Find(app.Finder{Svc: "volume", Path: "/volumes", ListPath: "/volumes/detail", Key: "volume", ListKey: "volumes", Resource: "Volume", NameFilter: "name"}, a.Str("volume"))
-	if err != nil {
-		return nil, err
-	}
-	body := M{"image_name": a.Str("name"), "force": a.Bool("force"), "disk_format": a.Str("disk_format"), "container_format": a.Str("container_format")}
-	if !c.SupportsMV("volume", "3.1") {
-		if a.Truthy("visibility") || a.IsSet("is_protected") {
-			return nil, app.Errorf("--os-volume-api-version 3.1 or greater is required to support the --public, --private, --community, --shared or --protected option.")
-		}
-	} else {
-		vis := a.Str("visibility")
-		if vis == "" {
-			vis = "private"
-		}
-		body["visibility"] = vis
-		body["protected"] = a.Bool("is_protected")
-	}
-	r, err := c.Post("volume", "/volumes/"+app.Str(v["id"])+"/action", M{"os-volume_upload_image": body})
-	if err != nil {
-		return nil, err
-	}
-	info := map[string]any{}
-	resp, _ := r["os-volume_upload_image"].(M)
-	for k, x := range resp {
-		info[k] = x
-	}
-	if vt, ok := info["volume_type"].(M); ok {
-		info["volume_type"] = vt["name"]
-	} else {
-		info["volume_type"] = nil
-	}
-	return app.ShowMap(info), nil
-}
-
-func imageDelete(c *app.Ctx) (any, error) {
-	a := c.Args
-	items := a.List("images")
-	failed := 0
-	for _, n := range items {
-		im, err := findImage(c, n)
-		if err == nil {
-			hdr := map[string]string{}
-			path := "/images/" + app.Str(im["id"])
-			if a.Truthy("store") {
-				path = "/stores/" + a.Str("store") + "/" + app.Str(im["id"])
-			}
-			_, err = c.Request(svc, "DELETE", path, nil, nil, hdr)
-			if err != nil && a.Truthy("store") && cloud.IsNotFound(err) {
-				return nil, app.Errorf("Multi Backend support not enabled.")
+func imageImport(c *cli.Ctx) error {
+	method := c.Str("method")
+	only := map[string][]string{"web-download": {"uri"}, "glance-download": {"remote-image", "remote-region", "remote-service-interface"}}
+	for m, flags := range only {
+		for _, f := range flags {
+			if c.Has(f) && m != method {
+				return cli.Errorf("--%s is only valid with --method %s", f, m)
 			}
 		}
-		if err != nil {
-			failed++
-			c.Error("Failed to delete image with name or ID '%s': %s", n, err)
-		}
 	}
-	if failed > 0 {
-		return nil, app.Errorf("Failed to delete %d of %d images.", failed, len(items))
-	}
-	return nil, nil
-}
-
-func imageList(c *app.Ctx) (any, error) {
-	a := c.Args
-	q := url.Values{}
-	if a.IsSet("visibility") {
-		q.Set("visibility", a.Str("visibility"))
-	}
-	if a.Truthy("limit") {
-		q.Set("limit", a.Str("limit"))
-	}
-	if a.Truthy("marker") {
-		im, err := findImage(c, a.Str("marker"))
-		if err != nil {
-			return nil, err
-		}
-		q.Set("marker", app.Str(im["id"]))
-	}
-	for _, k := range []string{"name", "status", "member_status"} {
-		if a.Truthy(k) {
-			q.Set(k, a.Str(k))
-		}
-	}
-	for _, t := range a.List("tag") {
-		q.Add("tag", t)
-	}
-	if a.Truthy("project") {
-		id, err := projectID(c, a.Str("project"), a.Str("project_domain"))
-		if err != nil {
-			return nil, err
-		}
-		q.Set("owner", id)
-	}
-	if a.Bool("is_hidden") {
-		q.Set("os_hidden", "True")
-	}
-	var raw []M
-	var err error
-	if a.Truthy("limit") {
-		raw, err = c.ListPage(svc, "/images", "images", q)
-	} else {
-		raw, err = c.List(svc, "/images", "images", q)
-	}
-	if err != nil {
-		return nil, err
-	}
-	data := app.SDKList("image.Image", raw)
-	for i, d := range data {
-		props := M{}
-		for k, v := range raw[i] {
-			if _, known := d[k]; !known {
-				props[k] = v
-			}
-		}
-		d["properties"] = props
-	}
-	if p := a.Dict("property"); len(p) > 0 {
-		var out []M
-		for _, d := range data {
-			ok := true
-			for k, v := range p {
-				val, has := d[k]
-				if !has {
-					val, has = app.ToMapAny(d["properties"])[k]
-				}
-				if !has || app.Str(val) != app.Str(v) {
-					ok = false
-				}
-			}
-			if ok {
-				out = append(out, d)
-			}
-		}
-		data = out
-	}
-	if s := a.Str("sort"); s != "" {
-		keys := strings.Split(s, ",")
-		for i := len(keys) - 1; i >= 0; i-- {
-			k, dir, _ := strings.Cut(keys[i], ":")
-			if dir != "" && dir != "asc" && dir != "desc" {
-				return nil, app.Errorf("Specify sort direction: asc or desc. Got %s", dir)
-			}
-			sort.SliceStable(data, func(x, y int) bool {
-				av, bv := output.PyStr(data[x][k]), output.PyStr(data[y][k])
-				if dir == "desc" {
-					return av > bv
-				}
-				return av < bv
-			})
-		}
-	}
-	var cols []app.Col
-	if a.Bool("long") {
-		cols = []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "Disk Format", Key: "disk_format"}, {Header: "Container Format", Key: "container_format"},
-			{Header: "Size", Key: "size"}, {Header: "Checksum", Key: "checksum"}, {Header: "Status", Key: "status"}, {Header: "Visibility", Key: "visibility"},
-			{Header: "Protected", Key: "is_protected"}, {Header: "Project", Key: "owner_id"}, {Header: "Hash Algorithm", Key: "hash_algo"}, {Header: "Hash Value", Key: "hash_value"},
-			{Header: "Tags", Key: "tags", Fmt: app.FList}}
-	} else {
-		cols = []app.Col{{Header: "ID", Key: "id"}, {Header: "Name", Key: "name"}, {Header: "Status", Key: "status"}}
-	}
-	if data == nil {
-		data = []M{}
-	}
-	return app.MakeListNone(data, cols), nil
-}
-
-func imageMemberList(c *app.Ctx) (any, error) {
-	im, err := findImage(c, c.Args.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	data, err := c.List(svc, "/images/"+app.Str(im["id"])+"/members", "members", nil)
-	if err != nil {
-		return nil, err
-	}
-	members := app.SDKList("image.Member", data)
-	for i, m := range members {
-		m["image_id"] = im["id"]
-		if m["member_id"] == nil {
-			m["member_id"] = data[i]["member_id"]
-		}
-	}
-	return app.MakeListNone(members, []app.Col{{Header: "Image ID", Key: "image_id"}, {Header: "Member ID", Key: "member_id"}, {Header: "Status", Key: "status"}}), nil
-}
-
-func imageMemberGet(c *app.Ctx) (any, error) {
-	im, err := findImage(c, c.Args.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	o, err := c.Get(svc, "/images/"+app.Str(im["id"])+"/members/"+c.Args.Str("member"), nil)
-	if err != nil {
-		return nil, err
-	}
-	return memberShow(o, im["id"]), nil
-}
-
-func imageRemoveProject(c *app.Ctx) (any, error) {
-	a := c.Args
-	pid, err := projectID(c, a.Str("project"), a.Str("project_domain"))
-	if err != nil {
-		return nil, err
-	}
-	im, err := findImage(c, a.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	return nil, c.Delete(svc, "/images/"+app.Str(im["id"])+"/members/"+pid)
-}
-
-func imageSave(c *app.Ctx) (any, error) {
-	im, err := findImage(c, c.Args.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	s := c.S()
-	r, err := s.Do(cloud.Req{Method: "GET", URL: c.Endpoint(svc) + "/images/" + app.Str(im["id"]) + "/file", Raw: true})
-	if err != nil {
-		return nil, err
-	}
-	defer r.HTTP.Body.Close()
-	var w io.Writer = c.Out
-	if fn := c.Args.Str("filename"); fn != "" {
-		f, err := os.Create(fn)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		w = f
-	}
-	chunk := c.Args.Int("chunk_size")
-	if chunk <= 0 {
-		chunk = 1024
-	}
-	_, err = io.CopyBuffer(w, r.HTTP.Body, make([]byte, chunk))
-	return nil, err
-}
-
-// patchImage sends a JSON-patch like openstacksdk's Image.commit.
-func patchImage(c *app.Ctx, id string, ops []any) error {
-	if len(ops) == 0 {
-		return nil
-	}
-	_, err := c.S().Do(cloud.Req{Method: "PATCH", URL: c.Endpoint(svc) + "/images/" + id, Body: mustJSON(ops), CT: "application/openstack-images-v2.1-json-patch"})
-	return err
-}
-
-func mustJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	return b
-}
-
-// sdkImageKey maps SDK attribute names used by OSC to Glance names.
-var sdkImageKey = map[string]string{"is_protected": "protected", "owner_id": "owner", "is_hidden": "os_hidden"}
-
-func imageSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	if a.Truthy("dead_visibility") {
-		return nil, app.Errorf("ERROR: --visibility was given, which is an Image v1 option that is no longer supported in Image v2")
-	}
-	im, err := findImage(c, a.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	id := app.Str(im["id"])
-	pid := ""
-	if a.Truthy("project") {
-		if pid, err = projectID(c, a.Str("project"), a.Str("project_domain")); err != nil {
-			return nil, err
-		}
-	}
-	status := ""
-	if a.Bool("deactivate") {
-		if _, err := c.Request(svc, "POST", "/images/"+id+"/actions/deactivate", nil, nil, nil); err != nil {
-			return nil, err
-		}
-		status = "deactivated"
-	}
-	if a.Bool("activate") {
-		if _, err := c.Request(svc, "POST", "/images/"+id+"/actions/reactivate", nil, nil, nil); err != nil {
-			return nil, err
-		}
-		status = "activated"
-	}
-	if a.Truthy("membership") {
-		member := pid
-		if member == "" {
-			member = c.S().ProjectID()
-		}
-		if _, err := c.Put(svc, "/images/"+id+"/members/"+member, M{"status": a.Str("membership")}); err != nil {
-			return nil, err
-		}
-	}
-	kwargs := M{}
-	for _, k := range []string{"architecture", "container_format", "disk_format", "file", "instance_id", "kernel_id", "locations", "min_disk", "min_ram", "name", "os_distro", "os_version", "prefix", "progress", "ramdisk_id", "tags", "visibility"} {
-		if a.IsSet(k) {
-			kwargs[k] = a.Raw(k)
-		}
-	}
-	for k, v := range a.Dict("properties") {
-		kwargs[k] = app.Str(v)
-	}
-	if a.IsSet("is_protected") {
-		kwargs["is_protected"] = a.Bool("is_protected")
-	}
-	if a.IsSet("visibility") {
-		kwargs["visibility"] = a.Str("visibility")
-	}
-	if a.Truthy("project") {
-		kwargs["owner_id"] = pid
-	}
-	if tags := a.List("tags"); len(tags) > 0 {
-		set := map[string]bool{}
-		for _, t := range app.Slice(im["tags"]) {
-			set[app.Str(t)] = true
-		}
-		for _, t := range tags {
-			set[t] = true
-		}
-		l := []any{}
-		for _, t := range output.SortedKeys(set) {
-			l = append(l, t)
-		}
-		kwargs["tags"] = l
-	}
-	if a.IsSet("is_hidden") {
-		kwargs["is_hidden"] = a.Bool("is_hidden")
-	}
-	var ops []any
-	for _, k := range output.SortedKeys(kwargs) {
-		name := k
-		if n, ok := sdkImageKey[k]; ok {
-			name = n
-		}
-		ops = append(ops, M{"op": "add", "path": "/" + name, "value": kwargs[k]})
-	}
-	if err := patchImage(c, id, ops); err != nil {
-		if status != "" {
-			c.Info("Image %s was %s.", id, status)
-		}
-		return nil, err
-	}
-	return nil, nil
-}
-
-func imageShow(c *app.Ctx) (any, error) {
-	im, err := findImage(c, c.Args.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	return app.ShowMap(FormatImage(im, c.Args.Bool("human_readable"))), nil
-}
-
-var customNames = map[string]string{"os_hidden": "is_hidden", "protected": "is_protected", "os_hash_algo": "hash_algo", "os_hash_value": "hash_value",
-	"img_config_drive": "needs_config_drive", "os_secure_boot": "needs_secure_boot", "hw_vif_multiqueue_enabled": "is_hw_vif_multiqueue_enabled",
-	"hw_boot_menu": "is_hw_boot_menu_enabled", "auto_disk_config": "has_auto_disk_config"}
-
-func imageUnset(c *app.Ctx) (any, error) {
-	a := c.Args
-	im, err := findImage(c, a.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	id := app.Str(im["id"])
-	tagret, propret := 0, 0
-	for _, t := range a.List("tags") {
-		if err := c.Delete(svc, "/images/"+id+"/tags/"+t); err != nil {
-			c.Error("tag unset failed, '%s' is a nonexistent tag ", t)
-			tagret++
-		}
-	}
-	props := a.List("properties")
-	if len(props) > 0 {
-		var ops []any
-		for _, k := range props {
-			if _, ok := im[k]; ok {
-				ops = append(ops, M{"op": "remove", "path": "/" + k})
-			} else {
-				c.Error("property unset failed, '%s' is a nonexistent property ", k)
-				propret++
-			}
-		}
-		if err := patchImage(c, id, ops); err != nil {
-			return nil, err
-		}
-	}
-	tt, pt := len(a.List("tags")), len(props)
 	switch {
-	case tagret > 0 && propret > 0:
-		return nil, app.Errorf("Failed to unset %d of %d tags,Failed to unset %d of %d properties.", tagret, tt, propret, pt)
-	case tagret > 0:
-		return nil, app.Errorf("Failed to unset %d of %d tags.", tagret, tt)
-	case propret > 0:
-		return nil, app.Errorf("Failed to unset %d of %d properties.", propret, pt)
+	case method == "web-download" && !c.Has("uri"):
+		return cli.Errorf("--uri is required with --method web-download")
+	case method == "glance-download" && !(c.Has("remote-image") && c.Has("remote-region")):
+		return cli.Errorf("--remote-image and --remote-region are required with --method glance-download")
+	case method == "copy-image" && !(c.Has("store") || c.Bool("all-stores")):
+		return cli.Errorf("--store or --all-stores is required with --method copy-image")
 	}
-	return nil, nil
-}
-
-func imageStage(c *app.Ctx) (any, error) {
-	im, err := findImage(c, c.Args.Str("image"))
+	id, err := c.FindID(resImage, c.Arg("image"))
 	if err != nil {
-		return nil, err
-	}
-	rd, size, err := readerFor(c)
-	if err != nil {
-		return nil, err
-	}
-	if rd == nil {
-		rd = io.NopCloser(strings.NewReader(""))
-	}
-	defer rd.Close()
-	var r io.Reader = rd
-	if c.Args.Bool("progress") && size > 0 {
-		r = &progressReader{r: rd, total: size, out: c.App.Stderr}
-	}
-	return nil, upload(c, "/images/"+app.Str(im["id"])+"/stage", r, size)
-}
-
-func importInfo(c *app.Ctx) (M, error) {
-	r, err := c.Get(svc, "/info/import", nil)
-	if err != nil {
-		if cloud.IsNotFound(err) {
-			return nil, app.Errorf("The Image Import feature is not supported by this deployment")
-		}
-		return nil, err
-	}
-	return r, nil
-}
-
-func imageImport(c *app.Ctx) (any, error) {
-	a := c.Args
-	info, err := importInfo(c)
-	if err != nil {
-		return nil, err
-	}
-	var methods []string
-	for _, m := range app.Slice(app.ToMapAny(info["import-methods"])["value"]) {
-		methods = append(methods, app.Str(m))
-	}
-	method := a.Str("import_method")
-	found := false
-	for _, m := range methods {
-		if m == method {
-			found = true
-		}
-	}
-	if !found {
-		return nil, app.Errorf("The '%s' import method is not supported by this deployment. Supported: %s", method, strings.Join(methods, ", "))
-	}
-	if method == "web-download" {
-		if !a.Truthy("uri") {
-			return nil, app.Errorf("The '--uri' option is required when using '--method=web-download'")
-		}
-		u, err := url.Parse(a.Str("uri"))
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return nil, app.Errorf("'%s' is not a valid url", a.Str("uri"))
-		}
-	} else if a.Truthy("uri") {
-		return nil, app.Errorf("The '--uri' option is only supported when using '--method=web-download'")
-	}
-	if method == "glance-download" {
-		if !(a.Truthy("remote_region") && a.Truthy("remote_image")) {
-			return nil, app.Errorf("The '--remote-region' and '--remote-image' options are required when using '--method=web-download'")
-		}
-	} else {
-		for _, x := range [][2]string{{"remote_region", "--remote-region"}, {"remote_image", "--remote-image"}, {"remote_service_interface", "--remote-service-interface"}} {
-			if a.Truthy(x[0]) {
-				return nil, app.Errorf("The '%s' option is only supported when using '--method=glance-download'", x[1])
-			}
-		}
-	}
-	if method == "copy-image" && !(a.Truthy("stores") || a.Truthy("all_stores")) {
-		return nil, app.Errorf("The '--stores' or '--all-stores' options are required when using '--method=copy-image'")
-	}
-	im, err := findImage(c, a.Str("image"))
-	if err != nil {
-		return nil, err
-	}
-	if !app.Truthy(im["container_format"]) && !app.Truthy(im["disk_format"]) {
-		return nil, app.Errorf("The 'container_format' and 'disk_format' properties must be set on an image before it can be imported")
-	}
-	st := app.Str(im["status"])
-	switch method {
-	case "glance-direct":
-		if st != "uploading" {
-			return nil, app.Errorf("The 'glance-direct' import method can only be used with an image in status 'uploading'")
-		}
-	case "web-download":
-		if st != "queued" {
-			return nil, app.Errorf("The 'web-download' import method can only be used with an image in status 'queued'")
-		}
-	case "copy-image":
-		if st != "active" {
-			return nil, app.Errorf("The 'copy-image' import method can only be used with an image in status 'active'")
-		}
+		return err
 	}
 	m := M{"name": method}
-	if a.Truthy("uri") {
-		m["uri"] = a.Str("uri")
-	}
-	if a.Truthy("remote_region") {
-		m["glance_region"] = a.Str("remote_region")
-	}
-	if a.Truthy("remote_image") {
-		m["glance_image_id"] = a.Str("remote_image")
-	}
-	if a.Truthy("remote_service_interface") {
-		m["glance_service_interface"] = a.Str("remote_service_interface")
+	for flag, key := range map[string]string{"uri": "uri", "remote-image": "glance_image_id", "remote-region": "glance_region",
+		"remote-service-interface": "glance_service_interface"} {
+		if c.Has(flag) {
+			m[key] = c.Str(flag)
+		}
 	}
 	body := M{"method": m}
-	if stores := a.List("stores"); len(stores) > 0 {
-		var l []any
-		for _, s := range stores {
-			l = append(l, s)
-		}
-		body["stores"] = l
+	if s := c.List("store"); s != nil {
+		body["stores"] = s
 	}
-	if a.IsSet("all_stores") {
-		body["all_stores"] = a.Raw("all_stores")
+	if c.Bool("all-stores") {
+		body["all_stores"] = true
 	}
-	body["all_stores_must_succeed"] = !a.Bool("allow_failure")
-	if _, err := c.Request(svc, "POST", "/images/"+app.Str(im["id"])+"/import", body, nil, nil); err != nil {
-		return nil, err
+	if body["stores"] != nil || c.Bool("all-stores") {
+		body["all_stores_must_succeed"] = c.Bool("disallow-failure")
 	}
-	return app.ShowMap(FormatImage(im, false)), nil
-}
-
-func imageImportInfo(c *app.Ctx) (any, error) {
-	info, err := importInfo(c)
+	if _, err := c.Post(svc, "/images/"+id+"/import", body); err != nil {
+		return err
+	}
+	get := c.GetRes
+	if c.Bool("wait") {
+		get = func(_ cli.Res, id string) (M, error) { return waitImport(c, id) }
+	}
+	im, err := get(resImage, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	m := app.ToMapAny(info["import-methods"])
-	v := m["value"]
-	if v == nil {
-		v = []any{}
-	}
-	return app.ShowPairs("import-methods", app.FList(v)), nil
+	return c.PrintObj(im)
 }
 
-func imageStoresList(c *app.Ctx) (any, error) {
+func storesList(c *cli.Ctx) error {
 	path := "/info/stores"
-	if c.Args.Bool("detail") {
+	cols := cli.Cols("ID", "id", "Description", "description", "Default", "default")
+	if c.Bool("detail") {
 		path += "/detail"
+		cols = append(cols, cli.Col{Title: "Properties", Key: "properties"})
 	}
-	r, err := c.Get(svc, path, nil)
+	m, err := c.Get(svc, path, nil)
 	if err != nil {
 		if cloud.IsNotFound(err) {
-			return nil, app.Errorf("Multi Backend support not enabled")
+			return cli.Errorf("multi-store support is not enabled")
 		}
-		return nil, err
+		return err
 	}
-	data := app.SDKList("image.Store", app.ToMaps(r["stores"]))
-	cols := []app.Col{{Header: "ID", Key: "id"}, {Header: "Description", Key: "description"}, {Header: "Default", Key: "is_default"}}
-	if c.Args.Bool("detail") {
-		cols = append(cols, app.Col{Header: "Properties", Key: "properties"})
-	}
-	return app.MakeListNone(data, cols), nil
-}
-
-// ---------------- server image / backup (compute) ----------------
-
-func waitImage(c *app.Ctx, id string) bool {
-	for {
-		im, err := c.Get(svc, "/images/"+id, nil)
-		if err != nil {
-			return false
-		}
-		st := strings.ToLower(app.Str(im["status"]))
-		if st == "active" {
-			return true
-		}
-		if st == "error" || st == "killed" || st == "deleted" {
-			return false
-		}
-		time.Sleep(5 * time.Second)
-	}
-}
-
-func findServer(c *app.Ctx, name string) (M, error) {
-	return c.Find(app.Finder{Svc: "compute", Path: "/servers", ListPath: "/servers/detail", Key: "server", ListKey: "servers", Resource: "Server", NameFilter: "name"}, name)
-}
-
-func serverImageCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	s, err := findServer(c, a.Str("server"))
-	if err != nil {
-		return nil, err
-	}
-	name := a.Str("name")
-	if name == "" {
-		name = app.Str(s["name"])
-	}
-	body := M{"name": name}
-	if p := a.Dict("properties"); len(p) > 0 {
-		body["metadata"] = p
-	} else {
-		body["metadata"] = M{}
-	}
-	r, err := c.Request("compute", "POST", "/servers/"+app.Str(s["id"])+"/action", M{"createImage": body}, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	m, _ := r.JSON()
-	id := app.Str(m["image_id"])
-	if id == "" {
-		loc := r.Header.Get("Location")
-		id = loc[strings.LastIndex(loc, "/")+1:]
-	}
-	if a.Bool("wait") {
-		if waitImage(c, id) {
-			fmt.Fprint(c.Out, "\n")
-		} else {
-			c.Error("Error creating server image: %s", a.Str("server"))
-			return nil, app.Errorf("")
-		}
-	}
-	im, err := findImage(c, id)
-	if err != nil {
-		return nil, err
-	}
-	return app.ShowMap(FormatImage(im, false)), nil
-}
-
-func serverBackupCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	s, err := findServer(c, a.Str("server"))
-	if err != nil {
-		return nil, err
-	}
-	name := app.Str(s["name"])
-	if a.IsSet("name") {
-		name = a.Str("name")
-	}
-	rot := 1
-	if a.IsSet("rotate") {
-		rot = a.Int("rotate")
-	}
-	body := M{"name": name, "backup_type": a.Str("type"), "rotation": rot}
-	if _, err := c.Request("compute", "POST", "/servers/"+app.Str(s["id"])+"/action", M{"createBackup": body}, nil, nil); err != nil {
-		return nil, err
-	}
-	im, err := findImage(c, name)
-	if err != nil {
-		return nil, err
-	}
-	if a.Bool("wait") {
-		if waitImage(c, app.Str(im["id"])) {
-			fmt.Fprint(c.Out, "\n")
-		} else {
-			return nil, app.Errorf("Error creating server backup: %s", a.Str("name"))
-		}
-	}
-	return app.ShowMap(FormatImage(im, false)), nil
+	return c.PrintList(cli.Maps(m["stores"]), cols)
 }

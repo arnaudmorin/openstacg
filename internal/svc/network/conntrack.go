@@ -3,90 +3,120 @@ package network
 import (
 	"net/url"
 
-	"gopenstackclient/internal/app"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
 func init() {
-	r := app.Register
-	hidden := []string{"location", "tenant_id"}
-	attrsOf := func(c *app.Ctx) (string, M, error) {
-		rt, err := resRouter.Find(c, c.Args.Str("router"))
-		if err != nil {
-			return "", nil, err
-		}
-		attrs := M{"router_id": rt["id"]}
-		setIfTruthy(c, attrs, "helper", "helper")
-		setIfTruthy(c, attrs, "protocol", "protocol")
-		setIfTruthy(c, attrs, "port", "port")
-		return "/routers/" + app.Str(rt["id"]) + "/conntrack_helpers", attrs, nil
+	routerArg := cli.Pos("router", "Router the conntrack helper belongs to (name or ID)")
+	idArg := cli.Pos("conntrack_helper_id", "Conntrack helper (ID)")
+	flags := []cli.Flag{
+		cli.Str("helper", "Netfilter conntrack helper module"),
+		cli.Str("protocol", "Network protocol of the netfilter conntrack target rule"),
+		cli.Int("port", "Network port of the netfilter conntrack target rule"),
 	}
-	show := func(o M) any { return app.SDKShow(app.SDK("network.ConntrackHelper", o), nil, hidden, nil) }
-	r("network l3 conntrack helper create", func(c *app.Ctx) (any, error) {
-		path, attrs, err := attrsOf(c)
-		if err != nil {
-			return nil, err
-		}
-		delete(attrs, "router_id")
-		o, err := c.PostKey(svc, path, "conntrack_helper", M{"conntrack_helper": attrs})
-		if err != nil {
-			return nil, err
-		}
-		return show(o), nil
-	})
-	r("network l3 conntrack helper delete", func(c *app.Ctx) (any, error) {
-		path, _, err := attrsOf(c)
-		if err != nil {
-			return nil, err
-		}
-		items := c.Args.List("conntrack_helper_id")
-		failed := 0
-		for _, id := range items {
-			if err := c.Delete(svc, path+"/"+id); err != nil {
-				failed++
-				c.Error("Failed to delete L3 conntrack helper with ID '%s': %s", id, err)
-			}
-		}
-		if failed > 0 {
-			return nil, app.Errorf("%d of %d L3 conntrack helpers failed to delete.", failed, len(items))
-		}
-		return nil, nil
-	})
-	r("network l3 conntrack helper list", func(c *app.Ctx) (any, error) {
-		path, attrs, err := attrsOf(c)
-		if err != nil {
-			return nil, err
-		}
-		q := url.Values{}
-		for k, v := range attrs {
-			if k != "router_id" {
-				q.Set(k, app.Str(v))
-			}
-		}
-		data, err := c.List(svc, path, "conntrack_helpers", q)
-		if err != nil {
-			return nil, err
-		}
-		return List(app.SDKList("network.ConntrackHelper", data), []app.Col{{Header: "ID", Key: "id"}, {Header: "Router ID", Key: "router_id"},
-			{Header: "Helper", Key: "helper"}, {Header: "Protocol", Key: "protocol"}, {Header: "Port", Key: "port"}}), nil
-	})
-	r("network l3 conntrack helper set", func(c *app.Ctx) (any, error) {
-		path, attrs, err := attrsOf(c)
-		if err != nil {
-			return nil, err
-		}
-		delete(attrs, "router_id")
-		_, err = c.Put(svc, path+"/"+c.Args.Str("conntrack_helper_id"), M{"conntrack_helper": attrs})
-		return nil, err
-	})
-	r("network l3 conntrack helper show", func(c *app.Ctx) (any, error) {
-		path, _, err := attrsOf(c)
-		if err != nil {
-			return nil, err
-		}
-		o, err := c.GetKey(svc, path+"/"+c.Args.Str("conntrack_helper_id"), "conntrack_helper", nil)
-		if err != nil {
-			return nil, err
-		}
-		return show(o), nil
-	})
+
+	cli.Register("network",
+		cli.Cmd{
+			Name: "network l3 conntrack helper create", Help: "Create an L3 conntrack helper", Out: cli.OutShow,
+			Args: []cli.Arg{routerArg}, Flags: m3Req(flags, "helper", "protocol", "port"),
+			Run: func(c *cli.Ctx) error {
+				path, rid, err := ctPath(c)
+				if err != nil {
+					return err
+				}
+				m, err := c.Post(svc, path, M{"conntrack_helper": ctAttrs(c)})
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(ctObj(m, rid))
+			},
+		},
+		cli.Cmd{
+			Name: "network l3 conntrack helper delete", Help: "Delete L3 conntrack helpers",
+			Args: []cli.Arg{routerArg, cli.PosMany("conntrack_helper_id", "Conntrack helper (ID)")},
+			Run: func(c *cli.Ctx) error {
+				path, _, err := ctPath(c)
+				if err != nil {
+					return err
+				}
+				return c.Each(c.Args("conntrack_helper_id"), "L3 conntrack helper", func(id string) error {
+					return c.Delete(svc, path+"/"+url.PathEscape(id))
+				})
+			},
+		},
+		cli.Cmd{
+			Name: "network l3 conntrack helper list", Help: "List L3 conntrack helpers", Out: cli.OutList,
+			Args: []cli.Arg{routerArg}, Flags: flags,
+			Run: func(c *cli.Ctx) error {
+				path, rid, err := ctPath(c)
+				if err != nil {
+					return err
+				}
+				q := url.Values{}
+				for _, f := range []string{"helper", "protocol", "port"} {
+					if c.Has(f) {
+						q.Set(f, c.Str(f))
+					}
+				}
+				items, err := c.GetAll(svc, path, "conntrack_helpers", q)
+				if err != nil {
+					return err
+				}
+				for _, it := range items {
+					it["router_id"] = rid
+				}
+				return c.PrintList(items, cli.Cols("ID", "id", "Router ID", "router_id", "Helper", "helper", "Protocol", "protocol", "Port", "port"))
+			},
+		},
+		cli.Cmd{
+			Name: "network l3 conntrack helper set", Help: "Set L3 conntrack helper properties",
+			Args: []cli.Arg{routerArg, idArg}, Flags: flags,
+			Run: func(c *cli.Ctx) error {
+				path, _, err := ctPath(c)
+				attrs := ctAttrs(c)
+				if err != nil || len(attrs) == 0 {
+					return err
+				}
+				_, err = c.Put(svc, path+"/"+url.PathEscape(c.Arg("conntrack_helper_id")), M{"conntrack_helper": attrs})
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "network l3 conntrack helper show", Help: "Show L3 conntrack helper details", Out: cli.OutShow,
+			Args: []cli.Arg{routerArg, idArg},
+			Run: func(c *cli.Ctx) error {
+				path, rid, err := ctPath(c)
+				if err != nil {
+					return err
+				}
+				m, err := c.Get(svc, path+"/"+url.PathEscape(c.Arg("conntrack_helper_id")), nil)
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(ctObj(m, rid))
+			},
+		},
+	)
+}
+
+func ctPath(c *cli.Ctx) (string, string, error) {
+	rid, err := c.FindID(resRouter, c.Arg("router"))
+	if err != nil {
+		return "", "", err
+	}
+	return "/routers/" + rid + "/conntrack_helpers", rid, nil
+}
+
+func ctAttrs(c *cli.Ctx) M {
+	attrs := M{}
+	setStr(c, attrs, "helper", "helper")
+	setStr(c, attrs, "protocol", "protocol")
+	setInt(c, attrs, "port", "port")
+	return attrs
+}
+
+func ctObj(m M, rid string) M {
+	o := cli.Sub(m, "conntrack_helper")
+	o["router_id"] = rid
+	return o
 }

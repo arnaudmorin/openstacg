@@ -3,387 +3,389 @@ package network
 import (
 	"net/url"
 
-	"gopenstackclient/internal/app"
-	"gopenstackclient/internal/output"
+	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
 var (
-	resNDP   = Res{SDK: "network.NDPProxy", Path: "/ndp_proxies", Key: "ndp_proxy", ListKey: "ndp_proxies", Resource: "NDPProxy", Hidden: []string{"location"}}
-	resAgent = Res{SDK: "network.Agent", Path: "/agents", Key: "agent", ListKey: "agents", Resource: "Agent",
-		ColumnMap: map[string]string{"is_admin_state_up": "admin_state_up", "is_alive": "alive"}, Hidden: []string{"location", "name", "tenant_id"},
-		Fmt: map[string]func(any) any{"is_alive": fmtAlive, "alive": fmtAlive, "admin_state_up": fmtAdmin, "is_admin_state_up": fmtAdmin, "configurations": app.FDict}}
-	resServiceProfile = Res{SDK: "network.ServiceProfile", Path: "/service_profiles", Key: "service_profile", ListKey: "service_profiles", Resource: "ServiceProfile",
-		ColumnMap: map[string]string{"is_enabled": "enabled"}, Hidden: []string{"location", "name", "tenant_id", "project_id"}, NoName: true}
+	resNDPProxy   = res("/ndp_proxies", "ndp_proxy", "ndp_proxies", "NDP proxy")
+	resAgent      = res("/agents", "agent", "agents", "network agent")
+	resNetFlavor  = res("/flavors", "flavor", "flavors", "network flavor")
+	resNetProfile = res("/service_profiles", "service_profile", "service_profiles", "flavor profile")
 )
 
-func fmtAlive(v any) any {
-	return output.FuncColumn{V: v, H: func(v any) string {
-		if app.Truthy(v) {
-			return ":-)"
-		}
-		return "XXX"
-	}}
-}
-
-var supportedAgents = map[string]string{"bgp": "BGP dynamic routing agent", "dhcp": "DHCP agent", "open-vswitch": "Open vSwitch agent", "linux-bridge": "Linux bridge agent",
-	"ofa": "OFA driver agent", "l3": "L3 agent", "loadbalancer": "Loadbalancer agent", "metering": "Metering agent", "metadata": "Metadata agent", "macvtap": "Macvtap agent",
-	"nic": "NIC Switch agent", "baremetal": "Baremetal Node", "ovn-controller": "OVN Controller agent", "ovn-controller-gateway": "OVN Controller Gateway agent",
+var m2AgentTypes = map[string]string{"bgp": "BGP dynamic routing agent", "dhcp": "DHCP agent", "open-vswitch": "Open vSwitch agent",
+	"linux-bridge": "Linux bridge agent", "ofa": "OFA driver agent", "l3": "L3 agent", "loadbalancer": "Loadbalancer agent",
+	"metering": "Metering agent", "metadata": "Metadata agent", "macvtap": "Macvtap agent", "nic": "NIC Switch agent",
+	"baremetal": "Baremetal Node", "ovn-controller": "OVN Controller agent", "ovn-controller-gateway": "OVN Controller Gateway agent",
 	"ovn-metadata": "OVN Metadata agent", "ovn-agent": "OVN Neutron agent"}
 
 func init() {
-	resNetFlavor.ColumnMap = map[string]string{"is_enabled": "enabled"}
-	resNetFlavor.Hidden = []string{"location", "tenant_id"}
-	r := app.Register
-	r("router ndp proxy create", ndpCreate)
-	r("router ndp proxy delete", func(c *app.Ctx) (any, error) { return resNDP.SimpleDelete(c, "ndp_proxy", "NDP proxy", "NDP proxies") })
-	r("router ndp proxy list", ndpList)
-	r("router ndp proxy set", ndpSet)
-	r("router ndp proxy show", func(c *app.Ctx) (any, error) { return showRes(c, resNDP, "ndp_proxy") })
-	r("network agent add network", func(c *app.Ctx) (any, error) { return agentNetwork(c, true) })
-	r("network agent remove network", func(c *app.Ctx) (any, error) { return agentNetwork(c, false) })
-	r("network agent add router", func(c *app.Ctx) (any, error) { return agentRouter(c, true) })
-	r("network agent remove router", func(c *app.Ctx) (any, error) { return agentRouter(c, false) })
-	r("network agent delete", func(c *app.Ctx) (any, error) {
-		return nil, DeleteLoop(c, c.Args.List("network_agent"), "network agent", "network agents", func(id string) error { return resAgent.Delete(c, id) })
-	})
-	r("network agent list", agentList)
-	r("network agent set", agentSet)
-	r("network agent show", func(c *app.Ctx) (any, error) {
-		o, err := c.GetKey(svc, "/agents/"+c.Args.Str("network_agent"), "agent", nil)
-		if err != nil {
-			return nil, err
-		}
-		return resAgent.Show(o), nil
-	})
-	r("network auto allocated topology create", autoTopoCreate)
-	r("network auto allocated topology delete", func(c *app.Ctx) (any, error) {
-		return nil, c.Delete(svc, "/auto-allocated-topology/"+autoTopoProject(c))
-	})
-	r("network flavor add profile", func(c *app.Ctx) (any, error) { return flavorProfile(c, true) })
-	r("network flavor remove profile", func(c *app.Ctx) (any, error) { return flavorProfile(c, false) })
-	r("network flavor create", netFlavorCreate)
-	r("network flavor delete", func(c *app.Ctx) (any, error) { return resNetFlavor.SimpleDelete(c, "flavor", "flavor", "flavors") })
-	r("network flavor list", func(c *app.Ctx) (any, error) {
-		data, err := resNetFlavor.ListObjs(c, nil)
-		if err != nil {
-			return nil, err
-		}
-		return List(data, resNetFlavor.Cols("ID", "id", "Name", "name", "Enabled", "is_enabled", "Service Type", "service_type", "Description", "description")), nil
-	})
-	r("network flavor set", netFlavorSet)
-	r("network flavor show", func(c *app.Ctx) (any, error) { return showRes(c, resNetFlavor, "flavor") })
-	r("network flavor profile create", func(c *app.Ctx) (any, error) { return flavorProfileCreateSet(c, true) })
-	r("network flavor profile set", func(c *app.Ctx) (any, error) { return flavorProfileCreateSet(c, false) })
-	r("network flavor profile delete", func(c *app.Ctx) (any, error) {
-		return resServiceProfile.SimpleDelete(c, "flavor_profile", "flavor profile", "flavor_profiles")
-	})
-	r("network flavor profile list", func(c *app.Ctx) (any, error) {
-		data, err := resServiceProfile.ListObjs(c, nil)
-		if err != nil {
-			return nil, err
-		}
-		return List(data, resServiceProfile.Cols("ID", "id", "Driver", "driver", "Enabled", "is_enabled", "Metainfo", "meta_info", "Description", "description")), nil
-	})
-	r("network flavor profile show", func(c *app.Ctx) (any, error) { return showRes(c, resServiceProfile, "flavor_profile") })
+	agentTypes := []string{"bgp", "dhcp", "open-vswitch", "linux-bridge", "ofa", "l3", "loadbalancer", "metering", "metadata",
+		"macvtap", "nic", "baremetal", "ovn-controller", "ovn-controller-gateway", "ovn-metadata", "ovn-agent"}
+	agentArg := []cli.Arg{cli.Pos("network_agent", "Network agent (ID)")}
+	profileFlags := []cli.Flag{
+		cli.Str("description", "Flavor profile description"),
+		cli.Bool("enable", "Enable the flavor profile"),
+		cli.Bool("disable", "Disable the flavor profile"),
+		cli.Str("driver", "Python module path to driver (required if --metainfo is missing)"),
+		cli.Str("metainfo", "Metainfo for the flavor profile (required if --driver is missing)"),
+	}
+	enableExcl := [][]string{{"enable", "disable"}}
+	flavorProfileArgs := []cli.Arg{cli.Pos("flavor", "Network flavor (name or ID)"), cli.Pos("service_profile", "Service profile (ID)")}
+
+	cli.Register("network",
+		cli.Cmd{
+			Name: "router ndp proxy create", Help: "Create an NDP proxy", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("router", "Router (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("name", "NDP proxy name"),
+				cli.Str("port", "Port associated to the NDP proxy (name or ID)").Req(),
+				cli.Str("ip-address", "IPv6 address to proxy (default: the port's only IPv6 address)"),
+				cli.Str("description", "NDP proxy description"),
+			},
+			Run: m2NDPCreate,
+		},
+		cli.Cmd{Name: "router ndp proxy delete", Help: "Delete NDP proxies", Args: []cli.Arg{cli.PosMany("ndp_proxy", "NDP proxy (name or ID)")}, Run: del(resNDPProxy, "ndp_proxy")},
+		cli.Cmd{
+			Name: "router ndp proxy list", Help: "List NDP proxies", Out: cli.OutList,
+			Flags: join([]cli.Flag{
+				cli.Str("router", "List NDP proxies of this router (name or ID)"),
+				cli.Str("port", "List NDP proxies of this port (name or ID)"),
+				cli.Str("ip-address", "List NDP proxies of this IPv6 address"),
+				cli.Str("name", "List NDP proxies with this name"),
+			}, projectFlags),
+			Run: m2NDPList,
+		},
+		cli.Cmd{
+			Name: "router ndp proxy set", Help: "Set NDP proxy properties",
+			Args:  []cli.Arg{cli.Pos("ndp_proxy", "NDP proxy (name or ID)")},
+			Flags: []cli.Flag{cli.Str("name", "New name"), cli.Str("description", "NDP proxy description")},
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "name", "name")
+				setStr(c, attrs, "description", "description")
+				return qosSet(c, resNDPProxy, c.Arg("ndp_proxy"), attrs)
+			},
+		},
+		cli.Cmd{Name: "router ndp proxy show", Help: "Show NDP proxy details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("ndp_proxy", "NDP proxy (name or ID)")}, Run: show(resNDPProxy, "ndp_proxy")},
+
+		cli.Cmd{
+			Name: "network agent add network", Help: "Add a network to a DHCP agent",
+			Args:  []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("network", "Network (name or ID)")},
+			Flags: []cli.Flag{cli.Bool("dhcp", "DHCP agent (default, the only supported type)")},
+			Run:   func(c *cli.Ctx) error { return m2AgentHost(c, resNetwork, "network", "dhcp-networks", true) },
+		},
+		cli.Cmd{
+			Name: "network agent remove network", Help: "Remove a network from a DHCP agent",
+			Args:  []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("network", "Network (name or ID)")},
+			Flags: []cli.Flag{cli.Bool("dhcp", "DHCP agent (default, the only supported type)")},
+			Run:   func(c *cli.Ctx) error { return m2AgentHost(c, resNetwork, "network", "dhcp-networks", false) },
+		},
+		cli.Cmd{
+			Name: "network agent add router", Help: "Add a router to an L3 agent",
+			Args:  []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("router", "Router (name or ID)")},
+			Flags: []cli.Flag{cli.Bool("l3", "L3 agent (default, the only supported type)")},
+			Run:   func(c *cli.Ctx) error { return m2AgentHost(c, resRouter, "router", "l3-routers", true) },
+		},
+		cli.Cmd{
+			Name: "network agent remove router", Help: "Remove a router from an L3 agent",
+			Args:  []cli.Arg{cli.Pos("agent_id", "Agent (ID)"), cli.Pos("router", "Router (name or ID)")},
+			Flags: []cli.Flag{cli.Bool("l3", "L3 agent (default, the only supported type)")},
+			Run:   func(c *cli.Ctx) error { return m2AgentHost(c, resRouter, "router", "l3-routers", false) },
+		},
+		cli.Cmd{Name: "network agent delete", Help: "Delete network agents", Args: []cli.Arg{cli.PosMany("network_agent", "Network agent (ID)")}, Run: del(resAgent, "network_agent")},
+		cli.Cmd{
+			Name: "network agent list", Help: "List network agents", Out: cli.OutList,
+			Flags: []cli.Flag{
+				cli.Str("agent-type", "List only agents of this type").OneOf(agentTypes...),
+				cli.Str("host", "List only agents running on this host"),
+				cli.Str("network", "List agents hosting this network (name or ID)"),
+				cli.Str("router", "List agents hosting this router (name or ID)"),
+				cli.Bool("long", "List more fields (HA state with --router)"),
+			},
+			Excl: [][]string{{"network", "router"}},
+			Run:  m2AgentList,
+		},
+		cli.Cmd{
+			Name: "network agent set", Help: "Set network agent properties", Args: agentArg,
+			Flags: []cli.Flag{
+				cli.Str("description", "Network agent description"),
+				cli.Bool("enable", "Enable the network agent"),
+				cli.Bool("disable", "Disable the network agent"),
+			},
+			Excl: enableExcl,
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "description", "description")
+				setBool(c, attrs, "enable", "disable", "admin_state_up")
+				return qosSet(c, resAgent, c.Arg("network_agent"), attrs)
+			},
+		},
+		cli.Cmd{
+			Name: "network agent show", Help: "Show network agent details", Out: cli.OutShow, Args: agentArg,
+			Run: func(c *cli.Ctx) error {
+				o, err := c.GetRes(resAgent, c.Arg("network_agent"))
+				if err != nil {
+					return err
+				}
+				return c.PrintObj(o)
+			},
+		},
+
+		cli.Cmd{
+			Name: "network auto allocated topology create", Help: "Create (or show) the auto allocated topology of a project", Out: cli.OutShow,
+			Flags: []cli.Flag{
+				cli.Str("project", "Project (name or ID, default: current project)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+				cli.Bool("check-resources", "Only validate the requirements, do not create the topology"),
+			},
+			Run: func(c *cli.Ctx) error {
+				path, err := m2TopologyPath(c)
+				if err != nil {
+					return err
+				}
+				q := url.Values{}
+				if c.Bool("check-resources") {
+					q.Set("fields", "dry-run")
+				}
+				m, err := c.Get(svc, path, q)
+				if err != nil {
+					return err
+				}
+				o := cli.Sub(m, "auto_allocated_topology")
+				if c.Bool("check-resources") && cli.S(o["id"]) == "dry-run=pass" {
+					return c.PrintPairs("dry_run", "pass")
+				}
+				return c.PrintObj(o)
+			},
+		},
+		cli.Cmd{
+			Name: "network auto allocated topology delete", Help: "Delete the auto allocated topology of a project",
+			Flags: []cli.Flag{
+				cli.Str("project", "Project (name or ID, default: current project)"),
+				cli.Str("project-domain", "Domain the project belongs to (name or ID)"),
+			},
+			Run: func(c *cli.Ctx) error {
+				path, err := m2TopologyPath(c)
+				if err != nil {
+					return err
+				}
+				return c.Delete(svc, path)
+			},
+		},
+
+		cli.Cmd{
+			Name: "network flavor add profile", Help: "Add a service profile to a network flavor", Args: flavorProfileArgs,
+			Run: func(c *cli.Ctx) error {
+				fid, err := c.FindID(resNetFlavor, c.Arg("flavor"))
+				if err != nil {
+					return err
+				}
+				_, err = c.Post(svc, "/flavors/"+fid+"/service_profiles", M{"service_profile": M{"id": c.Arg("service_profile")}})
+				return err
+			},
+		},
+		cli.Cmd{
+			Name: "network flavor remove profile", Help: "Remove a service profile from a network flavor", Args: flavorProfileArgs,
+			Run: func(c *cli.Ctx) error {
+				fid, err := c.FindID(resNetFlavor, c.Arg("flavor"))
+				if err != nil {
+					return err
+				}
+				return c.Delete(svc, "/flavors/"+fid+"/service_profiles/"+url.PathEscape(c.Arg("service_profile")))
+			},
+		},
+		cli.Cmd{
+			Name: "network flavor create", Help: "Create a network flavor", Out: cli.OutShow,
+			Args: []cli.Arg{cli.Pos("name", "Flavor name")},
+			Flags: join([]cli.Flag{
+				cli.Str("service-type", "Service type the flavor applies to, e.g. VPN (see 'network service provider list')").Req(),
+				cli.Str("description", "Flavor description"),
+				cli.Bool("enable", "Enable the flavor (default)"),
+				cli.Bool("disable", "Disable the flavor"),
+			}, projectFlags),
+			Excl: enableExcl,
+			Run: func(c *cli.Ctx) error {
+				attrs := M{"name": c.Arg("name"), "service_type": c.Str("service-type")}
+				setStr(c, attrs, "description", "description")
+				setBool(c, attrs, "enable", "disable", "enabled")
+				return qosCreate(c, resNetFlavor, attrs)
+			},
+		},
+		cli.Cmd{Name: "network flavor delete", Help: "Delete network flavors", Args: []cli.Arg{cli.PosMany("flavor", "Flavor (name or ID)")}, Run: del(resNetFlavor, "flavor")},
+		cli.Cmd{
+			Name: "network flavor list", Help: "List network flavors", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				return qosList(c, resNetFlavor, url.Values{}, cli.Cols("ID", "id", "Name", "name", "Enabled", "enabled",
+					"Service Type", "service_type", "Description", "description"))
+			},
+		},
+		cli.Cmd{
+			Name: "network flavor set", Help: "Set network flavor properties",
+			Args: []cli.Arg{cli.Pos("flavor", "Flavor (name or ID)")},
+			Flags: []cli.Flag{
+				cli.Str("name", "New name"),
+				cli.Str("description", "Flavor description"),
+				cli.Bool("enable", "Enable the flavor"),
+				cli.Bool("disable", "Disable the flavor"),
+			},
+			Excl: enableExcl,
+			Run: func(c *cli.Ctx) error {
+				attrs := M{}
+				setStr(c, attrs, "name", "name")
+				setStr(c, attrs, "description", "description")
+				setBool(c, attrs, "enable", "disable", "enabled")
+				return qosSet(c, resNetFlavor, c.Arg("flavor"), attrs)
+			},
+		},
+		cli.Cmd{Name: "network flavor show", Help: "Show network flavor details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("flavor", "Flavor (name or ID)")}, Run: show(resNetFlavor, "flavor")},
+
+		cli.Cmd{
+			Name: "network flavor profile create", Help: "Create a network flavor profile", Out: cli.OutShow,
+			Flags: profileFlags, Excl: enableExcl,
+			Run: func(c *cli.Ctx) error {
+				if !c.Has("driver") && !c.Has("metainfo") {
+					return cli.Errorf("--driver or --metainfo (or both) is required")
+				}
+				return qosCreate(c, resNetProfile, m2ProfileAttrs(c))
+			},
+		},
+		cli.Cmd{Name: "network flavor profile delete", Help: "Delete network flavor profiles", Args: []cli.Arg{cli.PosMany("flavor_profile", "Flavor profile (ID)")}, Run: del(resNetProfile, "flavor_profile")},
+		cli.Cmd{
+			Name: "network flavor profile list", Help: "List network flavor profiles", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
+				return qosList(c, resNetProfile, url.Values{}, cli.Cols("ID", "id", "Driver", "driver", "Enabled", "enabled",
+					"Metainfo", "metainfo", "Description", "description"))
+			},
+		},
+		cli.Cmd{
+			Name: "network flavor profile set", Help: "Set network flavor profile properties",
+			Args:  []cli.Arg{cli.Pos("flavor_profile", "Flavor profile (ID)")},
+			Flags: profileFlags, Excl: enableExcl,
+			Run: func(c *cli.Ctx) error { return qosSet(c, resNetProfile, c.Arg("flavor_profile"), m2ProfileAttrs(c)) },
+		},
+		cli.Cmd{Name: "network flavor profile show", Help: "Show network flavor profile details", Out: cli.OutShow, Args: []cli.Arg{cli.Pos("flavor_profile", "Flavor profile (ID)")}, Run: show(resNetProfile, "flavor_profile")},
+	)
 }
 
-func ndpCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	attrs := M{"name": a.Raw("name")}
-	rid, err := resRouter.ID(c, a.Str("router"))
+func m2NDPCreate(c *cli.Ctx) error {
+	rid, err := c.FindID(resRouter, c.Arg("router"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	attrs["router_id"] = rid
-	setIfTruthy(c, attrs, "ip_address", "ip_address")
-	pid, err := resPort.ID(c, a.Str("port"))
+	pid, err := c.FindID(resPort, c.Str("port"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	attrs["port_id"] = pid
-	setIfNotNone(c, attrs, "description", "description")
-	o, err := resNDP.Create(c, attrs)
+	attrs := M{"router_id": rid, "port_id": pid}
+	setStr(c, attrs, "name", "name")
+	setStr(c, attrs, "ip-address", "ip_address")
+	setStr(c, attrs, "description", "description")
+	o, err := create(c, resNDPProxy, attrs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return resNDP.Show(o), nil
+	return c.PrintObj(o)
 }
 
-func ndpList(c *app.Ctx) (any, error) {
-	a := c.Args
+func m2NDPList(c *cli.Ctx) error {
 	q := url.Values{}
-	if a.Truthy("router") {
-		id, err := resRouter.ID(c, a.Str("router"))
-		if err != nil {
-			return nil, err
+	for flag, r := range map[string]cli.Res{"router": resRouter, "port": resPort} {
+		if v := c.Str(flag); v != "" {
+			id, err := c.FindID(r, v)
+			if err != nil {
+				return err
+			}
+			q.Set(flag+"_id", id)
 		}
-		q.Set("router_id", id)
 	}
-	if a.Truthy("port") {
-		id, err := resPort.ID(c, a.Str("port"))
-		if err != nil {
-			return nil, err
+	for _, f := range []string{"ip-address", "name"} {
+		if v := c.Str(f); v != "" {
+			q.Set(map[string]string{"ip-address": "ip_address", "name": "name"}[f], v)
 		}
-		q.Set("port_id", id)
 	}
-	if a.IsSet("ip_address") {
-		q.Set("ip_address", a.Str("ip_address"))
-	}
-	if a.Truthy("project") {
-		id, err := projectID(c)
-		if err != nil {
-			return nil, err
-		}
-		q.Set("project_id", id)
-	}
-	if a.Truthy("name") {
-		q.Set("name", a.Str("name"))
-	}
-	data, err := resNDP.ListObjs(c, q)
-	if err != nil {
-		return nil, err
-	}
-	return List(data, resNDP.Cols("ID", "id", "Name", "name", "Router ID", "router_id", "IP Address", "ip_address", "Project", "project_id")), nil
+	return qosList(c, resNDPProxy, q, cli.Cols("ID", "id", "Name", "name", "Router ID", "router_id", "IP Address", "ip_address", "Project", "project_id"))
 }
 
-func ndpSet(c *app.Ctx) (any, error) {
-	attrs := M{}
-	setIfNotNone(c, attrs, "description", "description")
-	setIfNotNone(c, attrs, "name", "name")
-	o, err := resNDP.Find(c, c.Args.Str("ndp_proxy"))
+func m2AgentHost(c *cli.Ctx, r cli.Res, arg, sub string, add bool) error {
+	id, err := c.FindID(r, c.Arg(arg))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	_, err = resNDP.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
-}
-
-func agentNetwork(c *app.Ctx, add bool) (any, error) {
-	a := c.Args
-	ag, err := c.GetKey(svc, "/agents/"+a.Str("agent_id"), "agent", nil)
-	if err != nil {
-		return nil, err
-	}
-	n, err := resNetwork.Find(c, a.Str("network"))
-	if err != nil {
-		return nil, err
-	}
-	if a.Bool("dhcp") {
-		path := "/agents/" + app.Str(ag["id"]) + "/dhcp-networks"
-		if add {
-			_, err = c.Post(svc, path, M{"network_id": n["id"]})
-		} else {
-			err = c.Delete(svc, path+"/"+app.Str(n["id"]))
-		}
-		_ = err // OSC builds a CommandError but never raises it
-	}
-	return nil, nil
-}
-
-func agentRouter(c *app.Ctx, add bool) (any, error) {
-	a := c.Args
-	ag, err := c.GetKey(svc, "/agents/"+a.Str("agent_id"), "agent", nil)
-	if err != nil {
-		return nil, err
-	}
-	rt, err := resRouter.Find(c, a.Str("router"))
-	if err != nil {
-		return nil, err
-	}
-	if a.Bool("l3") {
-		path := "/agents/" + app.Str(ag["id"]) + "/l3-routers"
-		if add {
-			_, err = c.Post(svc, path, M{"router_id": rt["id"]})
-		} else {
-			err = c.Delete(svc, path+"/"+app.Str(rt["id"]))
-		}
-		return nil, err
-	}
-	return nil, nil
-}
-
-func agentList(c *app.Ctx) (any, error) {
-	a := c.Args
-	cols := resAgent.Cols("ID", "id", "Agent Type", "agent_type", "Host", "host", "Availability Zone", "availability_zone", "Alive", "is_alive", "State", "is_admin_state_up", "Binary", "binary")
-	var data []M
-	var err error
-	switch {
-	case a.IsSet("network"):
-		n, err := resNetwork.Find(c, a.Str("network"))
-		if err != nil {
-			return nil, err
-		}
-		data, err = c.List(svc, "/networks/"+app.Str(n["id"])+"/dhcp-agents", "agents", nil)
-		if err != nil {
-			return nil, err
-		}
-		data = app.SDKList("network.NetworkHostingDHCPAgent", data)
-	case a.IsSet("router"):
-		if a.Bool("long") {
-			cols = append(cols, resAgent.Cols("HA State", "ha_state")...)
-		}
-		rt, err := resRouter.Find(c, a.Str("router"))
-		if err != nil {
-			return nil, err
-		}
-		data, err = c.List(svc, "/routers/"+app.Str(rt["id"])+"/l3-agents", "agents", nil)
-		if err != nil {
-			return nil, err
-		}
-		data = app.SDKList("network.RouterL3Agent", data)
-	default:
-		q := url.Values{}
-		if a.IsSet("agent_type") {
-			q.Set("agent_type", supportedAgents[a.Str("agent_type")])
-		}
-		if a.IsSet("host") {
-			q.Set("host", a.Str("host"))
-		}
-		if data, err = resAgent.ListObjs(c, q); err != nil {
-			return nil, err
-		}
-	}
-	return List(data, cols), nil
-}
-
-func agentSet(c *app.Ctx) (any, error) {
-	a := c.Args
-	o, err := c.GetKey(svc, "/agents/"+a.Str("network_agent"), "agent", nil)
-	if err != nil {
-		return nil, err
-	}
-	attrs := M{}
-	setIfNotNone(c, attrs, "description", "description")
-	if a.Bool("enable") {
-		attrs["admin_state_up"] = true
-	}
-	if a.Bool("disable") {
-		attrs["admin_state_up"] = false
-	}
-	_, err = resAgent.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
-}
-
-func autoTopoProject(c *app.Ctx) string {
-	if c.Args.Truthy("project") {
-		return c.Args.Str("project")
-	}
-	return c.S().ProjectID()
-}
-
-func autoTopoCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	if a.Truthy("project") {
-		if _, err := projectID(c); err != nil {
-			return nil, err
-		}
-	}
-	if a.Bool("check_resources") {
-		o, err := c.GetKey(svc, "/auto-allocated-topology/"+autoTopoProject(c)+"?fields=dry-run", "auto_allocated_topology", nil)
-		if err != nil {
-			return nil, err
-		}
-		d := app.SDK("network.ValidateTopology", o)
-		v := any("")
-		if app.Str(d["id"]) == "dry-run=pass" {
-			v = "pass"
-		}
-		_ = v
-		return app.ShowPairs("dry_run", d["dry_run"]), nil
-	}
-	o, err := c.GetKey(svc, "/auto-allocated-topology/"+autoTopoProject(c), "auto_allocated_topology", nil)
-	if err != nil {
-		return nil, err
-	}
-	return app.SDKShow(app.SDK("network.AutoAllocatedTopology", o), nil, []string{"name", "location", "tenant_id"}, nil), nil
-}
-
-func flavorProfile(c *app.Ctx, add bool) (any, error) {
-	f, err := resNetFlavor.Find(c, c.Args.Str("flavor"))
-	if err != nil {
-		return nil, err
-	}
-	sp, err := resServiceProfile.Find(c, c.Args.Str("service_profile"))
-	if err != nil {
-		return nil, err
-	}
-	path := "/flavors/" + app.Str(f["id"]) + "/service_profiles"
+	path := "/agents/" + url.PathEscape(c.Arg("agent_id")) + "/" + sub
 	if add {
-		_, err = c.Post(svc, path, M{"service_profile": M{"id": sp["id"]}})
-	} else {
-		err = c.Delete(svc, path+"/"+app.Str(sp["id"]))
+		_, err = c.Post(svc, path, M{arg + "_id": id})
+		return err
 	}
-	return nil, err
+	return c.Delete(svc, path+"/"+id)
 }
 
-func netFlavorCreate(c *app.Ctx) (any, error) {
-	a := c.Args
-	attrs := M{"name": a.Str("name"), "service_type": a.Raw("service_type")}
-	setIfNotNone(c, attrs, "description", "description")
-	boolPair(c, attrs, "enable", "disable", "enabled")
-	if a.IsSet("project") {
-		id, err := projectID(c)
+func m2AgentList(c *cli.Ctx) error {
+	cols := cli.Cols("ID", "id", "Agent Type", "agent_type", "Host", "host", "Availability Zone", "availability_zone",
+		"Alive", "alive", "State", "admin_state_up", "Binary", "binary")
+	cols[4].Fmt = func(v any, _ M) any {
+		if cli.Truthy(v) {
+			return ":-)"
+		}
+		return "XXX"
+	}
+	cols[5].Fmt = adminState
+	var path string
+	switch {
+	case c.Has("network"):
+		id, err := c.FindID(resNetwork, c.Str("network"))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		attrs["project_id"] = id
-	}
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	o, err := resNetFlavor.Create(c, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return resNetFlavor.Show(o), nil
-}
-
-func netFlavorSet(c *app.Ctx) (any, error) {
-	o, err := resNetFlavor.Find(c, c.Args.Str("flavor"))
-	if err != nil {
-		return nil, err
-	}
-	attrs := M{}
-	setIfNotNone(c, attrs, "name", "name")
-	setIfNotNone(c, attrs, "description", "description")
-	boolPair(c, attrs, "enable", "disable", "enabled")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	_, err = resNetFlavor.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
-}
-
-func flavorProfileCreateSet(c *app.Ctx, create bool) (any, error) {
-	a := c.Args
-	attrs := M{}
-	setIfNotNone(c, attrs, "description", "description")
-	setIfNotNone(c, attrs, "driver", "driver")
-	setIfNotNone(c, attrs, "metainfo", "metainfo")
-	boolPair(c, attrs, "enable", "disable", "enabled")
-	ep, err := extraProps(c, false)
-	if err != nil {
-		return nil, err
-	}
-	merge(attrs, ep)
-	if create {
-		if !a.IsSet("driver") && !a.IsSet("metainfo") {
-			return nil, app.Errorf("Either --driver or --metainfo or both are required")
-		}
-		o, err := resServiceProfile.Create(c, attrs)
+		path = "/networks/" + id + "/dhcp-agents"
+	case c.Has("router"):
+		id, err := c.FindID(resRouter, c.Str("router"))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return resServiceProfile.Show(o), nil
+		path = "/routers/" + id + "/l3-agents"
+		if c.Bool("long") {
+			cols = append(cols, cli.Cols("HA State", "ha_state")...)
+		}
 	}
-	o, err := resServiceProfile.Find(c, a.Str("flavor_profile"))
+	q := url.Values{}
+	if t := c.Str("agent-type"); t != "" {
+		q.Set("agent_type", m2AgentTypes[t])
+	}
+	if h := c.Str("host"); h != "" {
+		q.Set("host", h)
+	}
+	if path == "" {
+		path = "/agents"
+		fields(q, cols)
+	}
+	items, err := c.GetAll(svc, path, "agents", q)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	_, err = resServiceProfile.Update(c, app.Str(o["id"]), attrs)
-	return nil, err
+	return c.PrintList(items, cols)
+}
+
+func m2TopologyPath(c *cli.Ctx) (string, error) {
+	id, err := c.ProjectFlag("project")
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		s, err := c.Session()
+		if err != nil {
+			return "", err
+		}
+		id = s.ProjectID()
+	}
+	return "/auto-allocated-topology/" + url.PathEscape(id), nil
+}
+
+func m2ProfileAttrs(c *cli.Ctx) M {
+	attrs := M{}
+	setStr(c, attrs, "description", "description")
+	setStr(c, attrs, "driver", "driver")
+	setStr(c, attrs, "metainfo", "metainfo")
+	setBool(c, attrs, "enable", "disable", "enabled")
+	return attrs
 }
