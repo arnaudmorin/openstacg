@@ -373,8 +373,12 @@ func versionsShow(c *cli.Ctx) error {
 						href = cli.S(l["href"])
 					}
 				}
+				max := v["version"]
+				if max == nil || max == "" {
+					max = v["max_version"]
+				}
 				rows = append(rows, M{"region": region, "type": st, "id": strings.TrimPrefix(cli.S(v["id"]), "v"), "status": status,
-					"href": href, "min_version": v["min_version"], "version": v["version"]})
+					"href": href, "min_version": v["min_version"], "version": max})
 			}
 		}
 	}

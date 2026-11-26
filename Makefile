@@ -1,6 +1,6 @@
 GO      ?= go
 BIN     ?= bin/openstacg
-PREFIX  ?= /usr/local
+GOBIN   ?= $(or $(shell $(GO) env GOBIN),$(shell $(GO) env GOPATH)/bin)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS ?= -s -w -X main.version=$(VERSION)
 
@@ -11,11 +11,11 @@ all: build ## Build the binary (default)
 build: ## Build bin/openstacg
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN) ./cmd/openstacg
 
-install: build ## Install to $(PREFIX)/bin
-	install -D -m 0755 $(BIN) $(DESTDIR)$(PREFIX)/bin/openstacg
+install: ## Install to the Go bin directory (GOBIN, else GOPATH/bin)
+	GOBIN=$(GOBIN) $(GO) install -trimpath -ldflags '$(LDFLAGS)' ./cmd/openstacg
 
 uninstall: ## Remove the installed binary
-	rm -f $(DESTDIR)$(PREFIX)/bin/openstacg
+	rm -f $(GOBIN)/openstacg
 
 test: ## Run Go tests
 	$(GO) test ./...

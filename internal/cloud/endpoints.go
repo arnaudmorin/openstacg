@@ -10,13 +10,15 @@ import (
 
 // Catalog types accepted for each service (service-types-authority aliases).
 var serviceTypes = map[string][]string{
-	"compute":   {"compute"},
-	"identity":  {"identity"},
-	"image":     {"image"},
-	"network":   {"network"},
-	"volume":    {"block-storage", "volumev3", "volume", "block-store"},
-	"placement": {"placement"},
-	"workflow":  {"workflowv2", "workflow"},
+	"compute":       {"compute"},
+	"identity":      {"identity"},
+	"image":         {"image"},
+	"network":       {"network"},
+	"volume":        {"block-storage", "volumev3", "volume", "block-store"},
+	"placement":     {"placement"},
+	"workflow":      {"workflowv2", "workflow"},
+	"load-balancer": {"load-balancer"},
+	"key-manager":   {"key-manager"},
 }
 
 func typesOf(svc string) []string {
@@ -131,9 +133,13 @@ func (s *Session) Endpoint(svc string) (string, error) {
 		if !reImage.MatchString(u) {
 			u += "/v2"
 		}
-	case "workflow":
+	case "workflow", "load-balancer":
 		if !strings.HasSuffix(u, "/v2") {
 			u += "/v2"
+		}
+	case "key-manager":
+		if !strings.HasSuffix(u, "/v1") {
+			u += "/v1"
 		}
 	case "volume":
 		if !reVolumeV3.MatchString(u) {
@@ -148,13 +154,17 @@ func (s *Session) Endpoint(svc string) (string, error) {
 	return u, nil
 }
 
-// MicroversionHeaders asks compute and block storage for their latest microversion.
+// MicroversionHeaders asks the microversioned services for their latest microversion.
 func MicroversionHeaders(svc string) map[string]string {
 	switch svc {
 	case "compute":
 		return map[string]string{"OpenStack-API-Version": "compute latest", "X-OpenStack-Nova-API-Version": "latest"}
 	case "volume":
 		return map[string]string{"OpenStack-API-Version": "volume latest"}
+	case "placement":
+		return map[string]string{"OpenStack-API-Version": "placement latest"}
+	case "key-manager":
+		return map[string]string{"OpenStack-API-Version": "key-manager latest"}
 	}
 	return nil
 }

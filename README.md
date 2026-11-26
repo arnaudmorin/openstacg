@@ -15,11 +15,12 @@ Each push to `master` publishes a release (`0.1.<build number>`) with binaries f
 Or build from sources:
 
     make            # builds bin/openstacg
-    make install    # installs to /usr/local/bin
+    make install    # installs to the Go bin directory ($GOBIN, else $(go env GOPATH)/bin)
 
 Services: identity v3, compute v2.1, network v2.0 (with BGP, BGP VPN, FWaaS v2, VPNaaS, SFC, TaaS and
-logging), image v2, block storage v3, workflow v2 (mistral), plus quotas, limits, availability zones
-and versions. Each service follows its api-ref; what is left out is listed below.
+logging), image v2, block storage v3, workflow v2 (mistral), load-balancer v2 (octavia), key-manager
+v1 (barbican), placement, plus quotas, limits, availability zones and versions. Each service
+follows its api-ref; what is left out is listed below.
 `openstacg --help` lists the commands, `openstacg help <command>` shows one. Command words can be
 abbreviated (`openstacg ser li`).
 
@@ -44,6 +45,9 @@ abbreviated (`openstacg ser li`).
 - Mistral: input, params and env values are sent as JSON objects (per the api-ref), given inline or
   as a JSON/YAML file. `event trigger update` is added (in the api-ref, missing from
   python-mistralclient).
+- Octavia: `loadbalancer member batch update` covers the batch member API; quota keys use the
+  api-ref names (`loadbalancer`, `healthmonitor`). Barbican: refs are hrefs, UUIDs or names;
+  `secret get --file` writes the payload with mode 0600. Placement: providers can be given by name.
 - **Console.** `console connect <server>` attaches the terminal to the serial console (falls back
   to noVNC when the serial console is not enabled, or `--novnc`); on noVNC the text drawn on screen is
   recognized and mirrored. `console screenshot <server> [--type 'root\r'] [--wait 3s]` prints the

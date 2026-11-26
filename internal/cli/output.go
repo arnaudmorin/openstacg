@@ -338,7 +338,7 @@ func scalar(v any) string {
 
 var statusColor = map[string]string{
 	"active": green, "available": green, "in-use": green, "up": green, "running": green, "online": green, "enabled": green, "success": green,
-	"idle": cyan, "cancelled": yellow,
+	"idle": cyan, "cancelled": yellow, "pending": cyan, "draining": cyan, "no_monitor": yellow,
 	"build": cyan, "building": cyan, "creating": cyan, "attaching": cyan, "detaching": cyan, "deleting": cyan,
 	"downloading": cyan, "uploading": cyan, "queued": cyan, "saving": cyan, "importing": cyan, "pending_create": cyan,
 	"pending_update": cyan, "pending_delete": cyan, "rebuild": cyan, "resize": cyan, "migrating": cyan, "reserved": cyan,

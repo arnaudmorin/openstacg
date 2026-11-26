@@ -184,12 +184,12 @@ func (s *Session) do(rq Req) (*Resp, error) {
 		}
 	}
 	u := rq.URL
-	if len(rq.Query) > 0 {
+	if q := rq.Query.Encode(); q != "" {
 		sep := "?"
 		if strings.Contains(u, "?") {
 			sep = "&"
 		}
-		u += sep + rq.Query.Encode()
+		u += sep + q
 	}
 	req, err := http.NewRequest(rq.Method, u, body)
 	if err != nil {
@@ -247,7 +247,7 @@ func (s *Session) do(rq Req) (*Resp, error) {
 var tagRe = regexp.MustCompile(`<[^>]*>`)
 
 // errorMessage extracts the message of the usual OpenStack error bodies:
-// {"message"}, {"<fault>": {"message"}}, {"NeutronError": {"message"}}, {"error": {"message"}}, {"faultstring"}.
+// {"message"}, {"<fault>": {"message"}}, {"NeutronError": {"message"}}, {"error": {"message"}}, {"description"}, {"errors": [{"detail"}]}, {"faultstring"}.
 func errorMessage(body []byte) string {
 	var m map[string]any
 	if json.Unmarshal(body, &m) != nil {
@@ -255,6 +255,18 @@ func errorMessage(body []byte) string {
 	}
 	if msg, ok := m["message"].(string); ok {
 		return strings.Join(strings.Fields(tagRe.ReplaceAllString(msg, " ")), " ")
+	}
+	if msg, ok := m["description"].(string); ok {
+		return msg
+	}
+	if errs, ok := m["errors"].([]any); ok && len(errs) > 0 {
+		if e, ok := errs[0].(map[string]any); ok {
+			if d, ok := e["detail"].(string); ok {
+				// Placement prefixes the useful part with a generic webob paragraph.
+				parts := strings.Split(strings.TrimSpace(d), "\n\n")
+				return strings.TrimSpace(parts[len(parts)-1])
+			}
+		}
 	}
 	if msg, ok := m["faultstring"].(string); ok {
 		return strings.TrimSpace(strings.SplitN(msg, "\nTraceback", 2)[0])
@@ -272,7 +284,7 @@ func errorMessage(body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-var secretRe = regexp.MustCompile(`("(?:password|secret|token|passcode|adminPass|admin_pass|original_password)"\s*:\s*)"[^"]*"`)
+var secretRe = regexp.MustCompile(`("(?:password|secret|token|passcode|adminPass|admin_pass|original_password|payload|pass_phrase)"\s*:\s*)"[^"]*"`)
 
 func (s *Session) debugReq(req *http.Request, body []byte) {
 	if !s.Debug {

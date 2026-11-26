@@ -220,9 +220,15 @@ func (c *Ctx) list(svc, path, key string, q url.Values, all bool) ([]M, error) {
 		if !all || len(items) == 0 {
 			break
 		}
-		for _, l := range Maps(m[key+"_links"]) {
-			if l["rel"] == "next" {
-				next = S(l["href"])
+		for k, v := range m {
+			// Octavia names some of them differently (e.g. flavorprofile_links for flavorprofiles).
+			if !strings.HasSuffix(k, "_links") {
+				continue
+			}
+			for _, l := range Maps(v) {
+				if l["rel"] == "next" {
+					next = S(l["href"])
+				}
 			}
 		}
 		switch lm := m["links"].(type) {

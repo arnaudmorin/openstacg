@@ -64,9 +64,10 @@ func TestTokenCache(t *testing.T) {
 
 func TestErrorMessage(t *testing.T) {
 	for body, want := range map[string]string{
-		`{"faultcode": "Client", "faultstring": "Action not found\nTraceback (most recent call last):\n x"}`: "Action not found",
-		`{"NeutronError": {"message": "Network x not found."}}`:                                              "Network x not found.",
-		`{"message": "<h1>Bad</h1> request"}`:                                                                "Bad request",
+		`{"faultcode": "Client", "faultstring": "Action not found\nTraceback (most recent call last):\n x"}`:            "Action not found",
+		`{"NeutronError": {"message": "Network x not found."}}`:                                                         "Network x not found.",
+		`{"errors": [{"status": 400, "detail": "The server could not comply.\n\n Badly formatted name parameter.  "}]}`: "Badly formatted name parameter.",
+		`{"message": "<h1>Bad</h1> request"}`:                                                                           "Bad request",
 	} {
 		if got := errorMessage([]byte(body)); got != want {
 			t.Errorf("%s: got %q", body, got)

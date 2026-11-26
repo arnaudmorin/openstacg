@@ -28,6 +28,7 @@ type Flag struct {
 	Default  string
 	Choices  []string
 	Required bool
+	Fold     bool // value upper-cased before the choice check
 }
 
 func Str(name, help string) Flag  { return Flag{Name: name, Help: help, Kind: KStr} }
@@ -41,6 +42,7 @@ func (f Flag) Req() Flag              { f.Required = true; return f }
 func (f Flag) Def(v string) Flag      { f.Default = v; return f }
 func (f Flag) OneOf(c ...string) Flag { f.Choices = c; return f }
 func (f Flag) Sh(s string) Flag       { f.Short = s; return f }
+func (f Flag) Upper() Flag            { f.Fold = true; return f }
 func (f Flag) takesValue() bool       { return f.Kind != KBool }
 func (f Flag) meta() string {
 	if f.Metavar != "" {
@@ -227,6 +229,9 @@ func parse(argv []string, flags []Flag, args []Arg) (*parsed, error) {
 			if !strings.Contains(val, "=") {
 				return nil, perr("flag %s: expected key=value, got %q", name, val)
 			}
+		}
+		if f.Fold {
+			val = strings.ToUpper(val)
 		}
 		if len(f.Choices) > 0 && !contains(f.Choices, val) {
 			return nil, perr("flag %s: %q is not one of %s", name, val, strings.Join(f.Choices, ", "))

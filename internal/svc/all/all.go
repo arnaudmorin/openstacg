@@ -6,7 +6,10 @@ import (
 	_ "github.com/arnaudmorin/openstacg/internal/svc/compute"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/identity"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/image"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/keymanager"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/loadbalancer"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/network"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/placement"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/volume"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/workflow"
 )
