@@ -87,6 +87,7 @@ func init() {
 				cli.Int("limit", "Maximum number of hypervisors to return"),
 				cli.Str("marker", "Last hypervisor ID of the previous page"),
 				cli.Bool("with-servers", "List the servers of each hypervisor"),
+				cli.Bool("long", "Ignored, the extra fields were removed in compute 2.88"),
 			},
 			Excl: [][]string{{"matching", "limit"}, {"matching", "marker"}},
 			Run:  hvList,

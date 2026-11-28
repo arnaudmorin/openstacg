@@ -135,7 +135,7 @@ func init() {
 		cli.Cmd{
 			Name: "volume summary", Help: "Show a summary of all volumes", Out: cli.OutShow,
 			Flags: []cli.Flag{cli.Bool("all-projects", "Include all projects (admin only)")},
-			Run: needMV("3.12", "volume summary", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				allProjects(c, q)
 				m, err := c.Get(svc, "/volumes/summary", q)
@@ -143,18 +143,18 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "volume-summary")
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume revert", Help: "Revert a volume to its latest snapshot",
 			Args: []cli.Arg{cli.Pos("snapshot", "Snapshot to revert to (name or ID)")},
-			Run: needMV("3.40", "volume revert", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				s, err := c.Find(resSnapshot, c.Arg("snapshot"))
 				if err != nil {
 					return err
 				}
 				return action(c, "/volumes", cli.S(s["volume_id"]), M{"revert": M{"snapshot_id": s["id"]}})
-			}),
+			},
 		},
 	)
 }

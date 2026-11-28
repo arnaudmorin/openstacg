@@ -77,7 +77,7 @@ fish:
 ## Dropped
 
 Federation (identity providers, mappings, protocols, service providers, SAML), OAuth consumers and
-tokens, EC2 credentials, trusts, registered limits, glance metadefs, object store, `project
+tokens, EC2 credentials, registered limits, glance metadefs, object store, `project
 cleanup`, `module list`, the interactive mode, `--extra-property`, image signing, deprecated or
 removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor stats
 show`, PKI tokens...), deprecated aliases and flags.

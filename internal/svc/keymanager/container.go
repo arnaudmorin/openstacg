@@ -58,7 +58,7 @@ func init() {
 			Flags: []cli.Flag{
 				cli.Str("name", "A human-friendly name").Sh("n"),
 				cli.Str("type", "Container type").OneOf("generic", "rsa", "certificate").Def("generic"),
-				cli.List("secret", `Secret to store in the container (repeatable), e.g. --secret "private_key=<secret href>"`).Sh("s").Meta("<name>=<secret>").Req(),
+				cli.List("secret", `Secret to store in the container (repeatable), e.g. --secret "private_key=<secret href>"`).Sh("s").Meta("<name>=<secret>"),
 			},
 			Run: containerCreate,
 		},
@@ -108,7 +108,7 @@ var containerConsumerFlags = []cli.Flag{
 }
 
 func containerCreate(c *cli.Ctx) error {
-	var refs []M
+	refs := []M{}
 	for _, s := range c.List("secret") {
 		name, ref, ok := strings.Cut(s, "=")
 		if !ok || name == "" || ref == "" {

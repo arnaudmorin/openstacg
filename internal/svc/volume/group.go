@@ -33,13 +33,13 @@ func init() {
 			Name: "volume group delete", Help: "Delete a volume group",
 			Args:  grp,
 			Flags: []cli.Flag{cli.Bool("force", "Delete the group and its volumes")},
-			Run: needMV("3.13", "volume group delete", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resGroup, c.Arg("group"))
 				if err != nil {
 					return err
 				}
 				return action(c, "/groups", id, M{"delete": M{"delete-volumes": c.Bool("force")}})
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group failover", Help: "Fail over the replication of a volume group",
@@ -50,7 +50,7 @@ func init() {
 				cli.Str("secondary-backend-id", "Secondary backend ID"),
 			},
 			Excl: [][]string{{"allow-attached-volume", "disallow-attached-volume"}},
-			Run: needMV("3.38", "volume group failover", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resGroup, c.Arg("group"))
 				if err != nil {
 					return err
@@ -58,12 +58,12 @@ func init() {
 				f := M{"allow_attached_volume": c.Bool("allow-attached-volume")}
 				setStr(c, f, "secondary-backend-id", "secondary_backend_id")
 				return action(c, "/groups", id, M{"failover_replication": f})
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group list", Help: "List volume groups", Out: cli.OutList,
 			Flags: []cli.Flag{allProj},
-			Run: needMV("3.13", "volume group list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				allProjects(c, q)
 				items, err := c.GetAll(svc, "/groups/detail", "groups", q)
@@ -71,7 +71,17 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, idStatusName)
-			}),
+			},
+		},
+		cli.Cmd{
+			Name: "volume group add volume", Help: "Add volumes to a volume group",
+			Args: []cli.Arg{cli.Pos("group", "Volume group (name or ID)"), cli.PosMany("volume", "Volume (name or ID)")},
+			Run:  func(c *cli.Ctx) error { return groupVolumes(c, resGroup, "group", "add_volumes") },
+		},
+		cli.Cmd{
+			Name: "volume group remove volume", Help: "Remove volumes from a volume group",
+			Args: []cli.Arg{cli.Pos("group", "Volume group (name or ID)"), cli.PosMany("volume", "Volume (name or ID)")},
+			Run:  func(c *cli.Ctx) error { return groupVolumes(c, resGroup, "group", "remove_volumes") },
 		},
 		cli.Cmd{
 			Name: "volume group set", Help: "Set volume group properties",
@@ -84,7 +94,7 @@ func init() {
 				cli.Str("state", "Reset the group state (admin only)"),
 			},
 			Excl: [][]string{{"enable-replication", "disable-replication"}},
-			Run: needMV("3.13", "volume group set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resGroup, c.Arg("group"))
 				if err != nil {
 					return err
@@ -111,7 +121,7 @@ func init() {
 				}
 				_, err = c.Put(svc, "/groups/"+id, M{"group": upd})
 				return err
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group show", Help: "Show volume group details", Out: cli.OutShow,
@@ -123,13 +133,13 @@ func init() {
 				cli.Bool("no-replication-targets", "Do not show the replication targets (default)"),
 			},
 			Excl: [][]string{{"volumes", "no-volumes"}, {"replication-targets", "no-replication-targets"}},
-			Run:  needMV("3.13", "volume group show", groupShow),
+			Run:  groupShow,
 		},
 		cli.Cmd{
 			Name: "volume group snapshot create", Help: "Create a volume group snapshot", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("volume-group", "Volume group to snapshot (name or ID)")},
 			Flags: []cli.Flag{cli.Str("name", "Snapshot name"), cli.Str("description", "Snapshot description")},
-			Run: needMV("3.14", "volume group snapshot create", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				gid, err := c.FindID(resGroup, c.Arg("volume-group"))
 				if err != nil {
 					return err
@@ -142,19 +152,19 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "group_snapshot")
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group snapshot delete", Help: "Delete volume group snapshots",
 			Args: []cli.Arg{cli.PosMany("snapshot", "Volume group snapshot (name or ID)")},
-			Run: needMV("3.14", "volume group snapshot delete", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				return c.DeleteAll(resGroupSnap, c.Args("snapshot"))
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group snapshot list", Help: "List volume group snapshots", Out: cli.OutList,
 			Flags: []cli.Flag{allProj},
-			Run: needMV("3.14", "volume group snapshot list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				allProjects(c, q)
 				items, err := c.GetAll(svc, "/group_snapshots/detail", "group_snapshots", q)
@@ -162,22 +172,22 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, idStatusName)
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group snapshot set", Help: "Set volume group snapshot properties",
 			Args:  gsnap,
 			Flags: []cli.Flag{cli.Str("state", "Reset the group snapshot state (admin only)").Req()},
-			Run: needMV("3.19", "volume group snapshot set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resGroupSnap, c.Arg("snapshot"))
 				if err != nil {
 					return err
 				}
 				return action(c, "/group_snapshots", id, M{"reset_status": M{"status": c.Str("state")}})
-			}),
+			},
 		},
 		cli.Cmd{Name: "volume group snapshot show", Help: "Show volume group snapshot details", Out: cli.OutShow, Args: gsnap,
-			Run: needMV("3.14", "volume group snapshot show", show(resGroupSnap, "snapshot"))},
+			Run: show(resGroupSnap, "snapshot")},
 		cli.Cmd{
 			Name: "volume group type create", Help: "Create a volume group type", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("name", "Volume group type name")},
@@ -187,7 +197,7 @@ func init() {
 				cli.Bool("private", "Not available to other projects"),
 			},
 			Excl: [][]string{{"public", "private"}},
-			Run: needMV("3.11", "volume group type create", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				t := M{"name": c.Arg("name"), "is_public": !c.Bool("private")}
 				setStr(c, t, "description", "description")
 				m, err := c.Post(svc, "/group_types", M{"group_type": t})
@@ -195,14 +205,14 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "group_type")
-			}),
+			},
 		},
 		cli.Cmd{Name: "volume group type delete", Help: "Delete volume group types", Args: []cli.Arg{cli.PosMany("group-type", "Volume group type (name or ID)")},
-			Run: needMV("3.11", "volume group type delete", func(c *cli.Ctx) error { return c.DeleteAll(resGroupType, c.Args("group-type")) })},
+			Run: func(c *cli.Ctx) error { return c.DeleteAll(resGroupType, c.Args("group-type")) }},
 		cli.Cmd{
 			Name: "volume group type list", Help: "List volume group types", Out: cli.OutList,
 			Flags: []cli.Flag{cli.Bool("default", "List the default volume group type")},
-			Run: needMV("3.11", "volume group type list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				var items []M
 				if c.Bool("default") {
 					m, err := c.Get(svc, "/group_types/default", nil)
@@ -217,7 +227,7 @@ func init() {
 					}
 				}
 				return c.PrintList(items, cli.Cols("ID", "id", "Name", "name", "Is Public", "is_public", "Properties", "group_specs"))
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume group type set", Help: "Set volume group type properties",
@@ -231,15 +241,15 @@ func init() {
 				cli.KV("property", "Property to add or modify (repeatable)"),
 			},
 			Excl: [][]string{{"public", "private"}},
-			Run:  needMV("3.11", "volume group type set", groupTypeSet),
+			Run:  groupTypeSet,
 		},
 		cli.Cmd{Name: "volume group type show", Help: "Show volume group type details", Out: cli.OutShow, Args: gtype,
-			Run: needMV("3.11", "volume group type show", show(resGroupType, "group-type"))},
+			Run: show(resGroupType, "group-type")},
 		cli.Cmd{
 			Name: "volume group type unset", Help: "Unset volume group type properties",
 			Args:  gtype,
 			Flags: []cli.Flag{cli.List("property", "Property to remove (repeatable)")},
-			Run: needMV("3.11", "volume group type unset", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resGroupType, c.Arg("group-type"))
 				if err != nil {
 					return err
@@ -249,13 +259,13 @@ func init() {
 					s.do("unset property "+k, c.Delete(svc, "/group_types/"+id+"/group_specs/"+url.PathEscape(k)))
 				}
 				return s.err()
-			}),
+			},
 		},
 
 		cli.Cmd{
 			Name: "consistency group add volume", Help: "Add volumes to a consistency group",
 			Args: []cli.Arg{cli.Pos("consistency-group", "Consistency group (name or ID)"), cli.PosMany("volume", "Volume (name or ID)")},
-			Run:  func(c *cli.Ctx) error { return cgVolumes(c, "add_volumes") },
+			Run:  func(c *cli.Ctx) error { return groupVolumes(c, resCG, "consistency-group", "add_volumes") },
 		},
 		cli.Cmd{
 			Name: "consistency group create", Help: "Create a consistency group", Out: cli.OutShow,
@@ -306,7 +316,7 @@ func init() {
 		cli.Cmd{
 			Name: "consistency group remove volume", Help: "Remove volumes from a consistency group",
 			Args: []cli.Arg{cli.Pos("consistency-group", "Consistency group (name or ID)"), cli.PosMany("volume", "Volume (name or ID)")},
-			Run:  func(c *cli.Ctx) error { return cgVolumes(c, "remove_volumes") },
+			Run:  func(c *cli.Ctx) error { return groupVolumes(c, resCG, "consistency-group", "remove_volumes") },
 		},
 		cli.Cmd{
 			Name: "consistency group set", Help: "Set consistency group properties",
@@ -502,7 +512,7 @@ func groupTypeSet(c *cli.Ctx) error {
 	return s.err()
 }
 
-func cgVolumes(c *cli.Ctx, key string) error {
+func groupVolumes(c *cli.Ctx, r cli.Res, arg, key string) error {
 	var ids []string
 	err := c.Each(c.Args("volume"), "volume", func(ref string) error {
 		id, err := c.FindID(resVolume, ref)
@@ -514,11 +524,11 @@ func cgVolumes(c *cli.Ctx, key string) error {
 	if len(ids) == 0 {
 		return err
 	}
-	gid, gerr := c.FindID(resCG, c.Arg("consistency-group"))
+	gid, gerr := c.FindID(r, c.Arg(arg))
 	if gerr != nil {
 		return gerr
 	}
-	if _, perr := c.Put(svc, "/consistencygroups/"+gid, M{"consistencygroup": M{key: strings.Join(ids, ",")}}); perr != nil {
+	if _, perr := c.Put(svc, r.Path+"/"+gid, M{r.Key: M{key: strings.Join(ids, ",")}}); perr != nil {
 		return perr
 	}
 	return err

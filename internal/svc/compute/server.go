@@ -17,13 +17,14 @@ import (
 const srvBFV = "N/A (booted from volume)"
 
 var (
-	srvPoll     = 2 * time.Second
-	srvArg      = cli.Pos("server", "Server (name or ID)")
-	srvArgs     = cli.PosMany("server", "Server(s) (name or ID)")
-	srvWaitFlag = cli.Bool("wait", "Wait for the operation to complete")
-	srvAllFlag  = cli.Bool("all-projects", "Find servers by name in all projects (admin only, env: ALL_PROJECTS)")
-	resSnapshot = cli.Res{Svc: "volume", Path: "/snapshots", Key: "snapshot", ListKey: "snapshots", Name: "snapshot", ListPath: "/snapshots/detail"}
-	resFIP      = cli.Res{Svc: "network", Path: "/floatingips", Key: "floatingip", ListKey: "floatingips", Name: "floating IP", NameKey: "floating_ip_address"}
+	srvPoll       = 2 * time.Second
+	attachTimeout = time.Minute
+	srvArg        = cli.Pos("server", "Server (name or ID)")
+	srvArgs       = cli.PosMany("server", "Server(s) (name or ID)")
+	srvWaitFlag   = cli.Bool("wait", "Wait for the operation to complete")
+	srvAllFlag    = cli.Bool("all-projects", "Find servers by name in all projects (admin only, env: ALL_PROJECTS)")
+	resSnapshot   = cli.Res{Svc: "volume", Path: "/snapshots", Key: "snapshot", ListKey: "snapshots", Name: "snapshot", ListPath: "/snapshots/detail"}
+	resFIP        = cli.Res{Svc: "network", Path: "/floatingips", Key: "floatingip", ListKey: "floatingips", Name: "floating IP", NameKey: "floating_ip_address"}
 )
 
 func init() {

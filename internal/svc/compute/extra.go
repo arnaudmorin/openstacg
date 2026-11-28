@@ -108,14 +108,14 @@ func init() {
 		},
 		cli.Cmd{Name: "server migration show", Help: "Show an in-progress live migration", Out: cli.OutShow, Args: migArgs, Run: migShow},
 		cli.Cmd{Name: "server migration abort", Help: "Abort an in-progress live migration", Args: migArgs, Run: func(c *cli.Ctx) error {
-			sid, mid, err := migIDs(c, "2.24")
+			sid, mid, err := migIDs(c)
 			if err != nil {
 				return err
 			}
 			return c.Delete(svc, "/servers/"+sid+"/migrations/"+mid)
 		}},
 		cli.Cmd{Name: "server migration force complete", Help: "Force an in-progress live migration to complete", Args: migArgs, Run: func(c *cli.Ctx) error {
-			sid, mid, err := migIDs(c, "2.22")
+			sid, mid, err := migIDs(c)
 			if err != nil {
 				return err
 			}
@@ -260,7 +260,7 @@ func migList(c *cli.Ctx) error {
 	return c.PrintList(items, cols)
 }
 
-func migLookup(c *cli.Ctx, mv string) (sid, mig string, byUUID bool, err error) {
+func migLookup(c *cli.Ctx) (sid, mig string, byUUID bool, err error) {
 	mig = c.Arg("migration")
 	if _, e := strconv.ParseUint(mig, 10, 64); e != nil {
 		if !cli.IsID(mig) {
@@ -285,8 +285,8 @@ func migByUUID(c *cli.Ctx, sid, uuid string) (M, error) {
 	return nil, cli.Errorf("no in-progress live migration %s for server %s", uuid, sid)
 }
 
-func migIDs(c *cli.Ctx, mv string) (string, string, error) {
-	sid, mig, byUUID, err := migLookup(c, mv)
+func migIDs(c *cli.Ctx) (string, string, error) {
+	sid, mig, byUUID, err := migLookup(c)
 	if err != nil || !byUUID {
 		return sid, mig, err
 	}
@@ -298,7 +298,7 @@ func migIDs(c *cli.Ctx, mv string) (string, string, error) {
 }
 
 func migShow(c *cli.Ctx) error {
-	sid, mig, byUUID, err := migLookup(c, "2.24")
+	sid, mig, byUUID, err := migLookup(c)
 	if err != nil {
 		return err
 	}

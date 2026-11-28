@@ -37,7 +37,7 @@ func init() {
 				cli.Bool("use-default-subnet-pool", "Use the default subnet pool for --ip-version"),
 				cli.Int("prefix-length", "Prefix length for subnet pool allocation"),
 				cli.Str("gateway", "Gateway: <ip-address>, auto or none").Def("auto"),
-				cli.Str("ip-version", "IP version (ignored with a subnet pool)").OneOf("4", "6"),
+				cli.Str("ip-version", "IP version").OneOf("4", "6").Def("4"),
 				cli.Str("ipv6-ra-mode", "IPv6 router advertisement mode").OneOf("dhcpv6-stateful", "dhcpv6-stateless", "slaac"),
 				cli.Str("ipv6-address-mode", "IPv6 address mode").OneOf("dhcpv6-stateful", "dhcpv6-stateless", "slaac"),
 			}, common, projectFlags, tagSetFlags("subnet")),
@@ -225,11 +225,9 @@ func subnetCreate(c *cli.Ctx) error {
 	case c.Bool("use-default-subnet-pool"):
 		attrs["use_default_subnet_pool"] = true
 	}
-	if c.Has("ip-version") || attrs["subnetpool_id"] == nil {
-		attrs["ip_version"] = 4
-		if c.Str("ip-version") == "6" {
-			attrs["ip_version"] = 6
-		}
+	attrs["ip_version"] = 4
+	if c.Str("ip-version") == "6" {
+		attrs["ip_version"] = 6
 	}
 	setStr(c, attrs, "subnet-range", "cidr")
 	setInt(c, attrs, "prefix-length", "prefixlen")

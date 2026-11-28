@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
 	"github.com/arnaudmorin/openstacg/internal/cloud"
@@ -280,12 +281,26 @@ func srvAddVolume(c *cli.Ctx) error {
 		return err
 	}
 	if _, ok := r["volumeAttachment"]; !ok {
-		// 2.101+ returns 202 without a body
-		if r, err = c.Get(svc, "/servers/"+id+"/os-volume_attachments/"+vid, nil); err != nil {
+		// 2.101+ attaches asynchronously and returns 202 without a body
+		if r, err = waitAttachment(c, id, vid); err != nil {
 			return err
 		}
 	}
 	return c.PrintObj(cli.Sub(r, "volumeAttachment"))
+}
+
+func waitAttachment(c *cli.Ctx, sid, vid string) (M, error) {
+	deadline := time.Now().Add(attachTimeout)
+	for {
+		r, err := c.Get(svc, "/servers/"+sid+"/os-volume_attachments/"+vid, nil)
+		if !cloud.IsNotFound(err) {
+			return r, err
+		}
+		if time.Now().After(deadline) {
+			return nil, cli.Errorf("volume %s is still not attached to server %s after %s, see 'server event list %s'", vid, sid, attachTimeout, sid)
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func srvSSH(c *cli.Ctx) error {

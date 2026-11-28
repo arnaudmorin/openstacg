@@ -165,12 +165,6 @@ func del(r cli.Res, arg string) func(*cli.Ctx) error {
 	return func(c *cli.Ctx) error { return c.DeleteAll(r, c.Args(arg)) }
 }
 
-func needMV(v, what string, run func(*cli.Ctx) error) func(*cli.Ctx) error {
-	return func(c *cli.Ctx) error {
-		return run(c)
-	}
-}
-
 type steps struct {
 	c      *cli.Ctx
 	failed int

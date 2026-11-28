@@ -47,17 +47,17 @@ func init() {
 				cli.Str("mode", "Attach mode: rw, ro or null"),
 			}, connFlags),
 			Excl: [][]string{{"connect", "no-connect"}, {"multipath", "no-multipath"}},
-			Run:  needMV("3.27", "volume attachment create", attachmentCreate),
+			Run:  attachmentCreate,
 		},
 		cli.Cmd{Name: "volume attachment delete", Help: "Delete volume attachments", Args: []cli.Arg{cli.PosMany("attachment", "Volume attachment (ID)")},
-			Run: needMV("3.27", "volume attachment delete", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				return c.Each(c.Args("attachment"), "attachment", func(id string) error { return c.Delete(svc, "/attachments/"+url.PathEscape(id)) })
-			})},
+			}},
 		cli.Cmd{
 			Name: "volume attachment complete", Help: "Mark a volume attachment as completed", Args: att,
-			Run: needMV("3.44", "volume attachment complete", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				return action(c, "/attachments", c.Arg("attachment"), M{"os-complete": nil})
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume attachment list", Help: "List volume attachments", Out: cli.OutList,
@@ -67,7 +67,7 @@ func init() {
 				cli.Str("status", "Filter by status"),
 				cli.Bool("long", "List more fields"),
 			}, pageFlags),
-			Run: needMV("3.27", "volume attachment list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				allProjects(c, q)
 				if err := projectQuery(c, q); err != nil {
@@ -86,29 +86,29 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, cols)
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume attachment set", Help: "Update a volume attachment", Out: cli.OutShow,
 			Args: att, Flags: connFlags,
 			Excl: [][]string{{"multipath", "no-multipath"}},
-			Run: needMV("3.27", "volume attachment set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				m, err := c.Put(svc, "/attachments/"+url.PathEscape(c.Arg("attachment")), M{"attachment": M{"connector": connector(c)}})
 				if err != nil {
 					return err
 				}
 				return printKey(c, m, "attachment")
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume attachment show", Help: "Show volume attachment details", Out: cli.OutShow, Args: att,
-			Run: needMV("3.27", "volume attachment show", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				m, err := c.Get(svc, "/attachments/"+url.PathEscape(c.Arg("attachment")), nil)
 				if err != nil {
 					return err
 				}
 				return printKey(c, m, "attachment")
-			}),
+			},
 		},
 
 		cli.Cmd{
@@ -286,14 +286,14 @@ func init() {
 		cli.Cmd{
 			Name: "volume message delete", Help: "Delete volume failure messages",
 			Args: []cli.Arg{cli.PosMany("message", "Message (ID)")},
-			Run: needMV("3.3", "volume message delete", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				return c.Each(c.Args("message"), "message", func(id string) error { return c.Delete(svc, "/messages/"+url.PathEscape(id)) })
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume message list", Help: "List volume failure messages", Out: cli.OutList,
 			Flags: join(projectFlags, pageFlags),
-			Run: needMV("3.3", "volume message list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				if err := projectQuery(c, q); err != nil {
 					return err
@@ -305,18 +305,18 @@ func init() {
 				return c.PrintList(items, cli.Cols("ID", "id", "Event ID", "event_id", "Resource Type", "resource_type",
 					"Resource UUID", "resource_uuid", "Message Level", "message_level", "User Message", "user_message",
 					"Request ID", "request_id", "Created At", "created_at", "Guaranteed Until", "guaranteed_until"))
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "volume message show", Help: "Show a volume failure message", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("message", "Message (ID)")},
-			Run: needMV("3.3", "volume message show", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				m, err := c.Get(svc, "/messages/"+url.PathEscape(c.Arg("message")), nil)
 				if err != nil {
 					return err
 				}
 				return printKey(c, m, "message")
-			}),
+			},
 		},
 
 		cli.Cmd{
@@ -329,7 +329,7 @@ func init() {
 				cli.Bool("long", "List more fields"),
 			}, upDisabled),
 			Excl: upDisabledExcl,
-			Run: needMV("3.7", "block storage cluster list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				setQuery(c, q, "cluster", "name")
 				setQuery(c, q, "binary", "binary")
@@ -349,7 +349,7 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, cols)
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage cluster set", Help: "Enable or disable a block storage cluster",
@@ -361,7 +361,7 @@ func init() {
 				cli.Str("disable-reason", "Reason for disabling the cluster (with --disable)"),
 			},
 			Excl: [][]string{{"enable", "disable"}},
-			Run: needMV("3.7", "block storage cluster set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				if c.Has("disable-reason") && !c.Bool("disable") {
 					return cli.Errorf("--disable-reason requires --disable")
 				}
@@ -375,13 +375,13 @@ func init() {
 				}
 				_, err := c.Put(svc, "/clusters/"+op, body)
 				return err
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage cluster show", Help: "Show block storage cluster details", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("cluster", "Cluster name")},
 			Flags: []cli.Flag{cli.Str("binary", "Cluster binary")},
-			Run: needMV("3.7", "block storage cluster show", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				q := url.Values{}
 				setQuery(c, q, "binary", "binary")
 				m, err := c.Get(svc, "/clusters/"+url.PathEscape(c.Arg("cluster")), q)
@@ -389,12 +389,12 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "cluster")
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage log level list", Help: "List the log levels of block storage services", Out: cli.OutList,
 			Flags: logFlags("List"),
-			Run: needMV("3.32", "block storage log level list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				m, err := c.Put(svc, "/os-services/get-log", logBody(c))
 				if err != nil {
 					return err
@@ -407,33 +407,33 @@ func init() {
 					}
 				}
 				return c.PrintList(rows, cli.Cols("Binary", "binary", "Host", "host", "Prefix", "prefix", "Level", "level"))
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage log level set", Help: "Set the log level of block storage services",
 			Args:  []cli.Arg{cli.Pos("level", "Log level: INFO, WARNING, ERROR or DEBUG")},
 			Flags: logFlags("Set"),
-			Run: needMV("3.32", "block storage log level set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				b := logBody(c)
 				b["level"] = c.Arg("level")
 				_, err := c.Put(svc, "/os-services/set-log", b)
 				return err
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage resource filter list", Help: "List block storage resource filters", Out: cli.OutList,
-			Run: needMV("3.33", "block storage resource filter list", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				items, err := c.GetAll(svc, "/resource_filters", "resource_filters", nil)
 				if err != nil {
 					return err
 				}
 				return c.PrintList(items, cli.Cols("Resource", "resource", "Filters", "filters"))
-			}),
+			},
 		},
 		cli.Cmd{
 			Name: "block storage resource filter show", Help: "Show the filters of a block storage resource type", Out: cli.OutShow,
 			Args: []cli.Arg{cli.Pos("resource", "Resource type, e.g. volume")},
-			Run: needMV("3.33", "block storage resource filter show", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				items, err := c.GetAll(svc, "/resource_filters", "resource_filters", url.Values{"resource": {c.Arg("resource")}})
 				if err != nil {
 					return err
@@ -442,7 +442,7 @@ func init() {
 					return &cli.NotFoundError{What: "resource filter", Ref: c.Arg("resource")}
 				}
 				return printObj(c, items[0])
-			}),
+			},
 		},
 		manageable("volume", "volumes"),
 		manageable("snapshot", "snapshots"),
@@ -457,7 +457,7 @@ func init() {
 				cli.Int("service-id", "Service ID (database ID, not UUID)"),
 			}, upDisabled),
 			Excl: upDisabledExcl,
-			Run: needMV("3.24", "block storage cleanup", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				b := M{}
 				setStr(c, b, "cluster", "cluster_name")
 				setStr(c, b, "host", "host")
@@ -481,7 +481,7 @@ func init() {
 					}
 				}
 				return c.PrintList(rows, cli.Cols("ID", "id", "Cluster Name", "cluster_name", "Host", "host", "Binary", "binary", "Status", "status"))
-			}),
+			},
 		},
 	)
 }
@@ -498,7 +498,7 @@ func manageable(kind, plural string) cli.Cmd {
 			cli.Int("offset", "Number of entries to skip after the marker"),
 			cli.Str("sort", "Sort keys and directions: <key>[:<asc|desc>][,...]"),
 		},
-		Run: needMV("3.8", "block storage "+kind+" manageable list", func(c *cli.Ctx) error {
+		Run: func(c *cli.Ctx) error {
 			if (c.Arg("host") == "") == !c.Has("cluster") {
 				return cli.Errorf("one of <host> or --cluster is required")
 			}
@@ -526,7 +526,7 @@ func manageable(kind, plural string) cli.Cmd {
 				return err
 			}
 			return c.PrintList(items, cols)
-		}),
+		},
 	}
 }
 

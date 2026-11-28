@@ -111,7 +111,7 @@ func init() {
 			Name: "volume reimage", Help: "Re-image a volume",
 			Args:  []cli.Arg{cli.Pos("volume", "Volume (name or ID)"), cli.Pos("image", "Image (name or ID)")},
 			Flags: []cli.Flag{cli.Bool("reimage-reserved", "Re-image a reserved volume too")},
-			Run: needMV("3.68", "volume reimage", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				id, err := c.FindID(resVolume, c.Arg("volume"))
 				if err != nil {
 					return err
@@ -121,7 +121,7 @@ func init() {
 					return err
 				}
 				return action(c, "/volumes", id, M{"os-reimage": M{"image_id": img, "reimage_reserved": c.Bool("reimage-reserved")}})
-			}),
+			},
 		},
 
 		cli.Cmd{
@@ -165,8 +165,8 @@ func init() {
 		},
 
 		cli.Cmd{
-			Name: "volume default type list", Help: "List the default volume types of projects", Out: cli.OutList,
-			Run: needMV("3.62", "volume default type list", func(c *cli.Ctx) error {
+			Name: "volume type default list", Help: "List the default volume types of projects", Out: cli.OutList,
+			Run: func(c *cli.Ctx) error {
 				u, err := defaultTypeURL(c, "")
 				if err != nil {
 					return err
@@ -176,13 +176,13 @@ func init() {
 					return err
 				}
 				return c.PrintList(items, defaultTypeCols)
-			}),
+			},
 		},
 		cli.Cmd{
-			Name: "volume default type set", Help: "Set the default volume type of a project", Out: cli.OutShow,
+			Name: "volume type default set", Help: "Set the default volume type of a project", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("project", "Project (name or ID)"), cli.Pos("volume-type", "Volume type (name or ID)")},
 			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
-			Run: needMV("3.62", "volume default type set", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				u, err := defaultTypeURL(c, c.Arg("project"))
 				if err != nil {
 					return err
@@ -192,13 +192,13 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "default_type")
-			}),
+			},
 		},
 		cli.Cmd{
-			Name: "volume default type show", Help: "Show the default volume type of a project", Out: cli.OutShow,
+			Name: "volume type default show", Help: "Show the default volume type of a project", Out: cli.OutShow,
 			Args:  []cli.Arg{cli.Pos("project", "Project (name or ID)")},
 			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
-			Run: needMV("3.62", "volume default type show", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				u, err := defaultTypeURL(c, c.Arg("project"))
 				if err != nil {
 					return err
@@ -208,13 +208,13 @@ func init() {
 					return err
 				}
 				return printKey(c, m, "default_type")
-			}),
+			},
 		},
 		cli.Cmd{
-			Name: "volume default type unset", Help: "Unset the default volume type of projects",
+			Name: "volume type default unset", Help: "Unset the default volume type of projects",
 			Args:  []cli.Arg{cli.PosMany("project", "Project (name or ID)")},
 			Flags: []cli.Flag{cli.Str("project-domain", "Domain the project belongs to (name or ID)")},
-			Run: needMV("3.62", "volume default type unset", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				return c.Each(c.Args("project"), "project", func(ref string) error {
 					u, err := defaultTypeURL(c, ref)
 					if err != nil {
@@ -222,7 +222,7 @@ func init() {
 					}
 					return c.Delete(svc, u)
 				})
-			}),
+			},
 		},
 	)
 }

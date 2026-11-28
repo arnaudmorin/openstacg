@@ -187,7 +187,7 @@ func init() {
 			Name: "volume backup unset", Help: "Unset volume backup properties",
 			Args:  []cli.Arg{cli.Pos("backup", "Backup (name or ID)")},
 			Flags: []cli.Flag{cli.List("property", "Property to remove (repeatable)")},
-			Run: needMV("3.43", "volume backup unset", func(c *cli.Ctx) error {
+			Run: func(c *cli.Ctx) error {
 				b, err := c.Find(resBackup, c.Arg("backup"))
 				if err != nil {
 					return err
@@ -201,7 +201,7 @@ func init() {
 				}
 				_, err = c.Put(svc, "/backups/"+cli.S(b["id"]), M{"backup": M{"metadata": md}})
 				return err
-			}),
+			},
 		},
 	)
 }
