@@ -118,6 +118,10 @@ func init() {
 			},
 		},
 		cli.Cmd{
+			Name: "lock", Help: "Forget the cached tokens of all the clouds", NoAuth: true,
+			Run: func(*cli.Ctx) error { return cloud.ForgetAll() },
+		},
+		cli.Cmd{
 			Name: "token revoke", Help: "Revoke a token",
 			Args: []cli.Arg{cli.Pos("token", "Token to revoke")},
 			Run: func(c *cli.Ctx) error {

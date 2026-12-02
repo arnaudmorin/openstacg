@@ -26,10 +26,11 @@ abbreviated (`openstacg ser li`).
 
 ## What is different from python-openstackclient
 
-- **Token cache.** The keystone token (with its catalog) is kept in
-  `~/.cache/openstacg/` (mode 0600) and reused until it expires, so most commands do a single API
-  call. A 401 drops the cache and authenticates again. Disable with `--no-cache` or `OS_TOKEN_CACHE=0`.
-  `token revoke` and `user password set` drop it.
+- **Token cache.** The keystone token is reused until it expires, so most commands do a single API
+  call. It is kept in the Linux kernel keyring, in memory only; the catalog that comes with it goes to
+  `~/.cache/openstacg/` (mode 0600). Without a usable keyring (macOS, most containers), the token is
+  in that file too. A 401 drops the cache and authenticates again. Disable with `--no-cache` or
+  `OS_TOKEN_CACHE=0`. `token revoke` and `user password set` drop it, `lock` drops those of all clouds.
 - **No useless round-trips.** IDs are used as-is (no "does it exist" GET); names cost one filtered
   list call. The current project, user and domains are read from the token, so `--project demo`
   needs no keystone call. Neutron lists request only the shown columns (`fields=`). `server list`

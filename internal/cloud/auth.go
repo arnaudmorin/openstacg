@@ -1,9 +1,11 @@
 package cloud
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -225,11 +227,17 @@ func dig(m map[string]any, keys ...string) any {
 	return cur
 }
 
+// cacheEntry is the file part of the cache. The token itself is in the kernel
+// keyring, or here when there is no usable one.
 type cacheEntry struct {
-	Token   string         `json:"token"`
+	Token   string         `json:"token,omitempty"`
+	Check   string         `json:"check"`
 	AuthURL string         `json:"auth_url"`
 	Body    map[string]any `json:"body"`
 }
+
+// saveKey stores a token in the keyring; tests replace it.
+var saveKey = keyringSave
 
 func cacheDir() string {
 	if d := os.Getenv("XDG_CACHE_HOME"); d != "" {
@@ -239,10 +247,12 @@ func cacheDir() string {
 	return filepath.Join(home, ".cache", "openstacg")
 }
 
-func (s *Session) cacheFile() string {
+// cacheName identifies the user and scope. It must not depend on a password,
+// which could be guessed from it.
+func (s *Session) cacheName() string {
 	keys := make([]string, 0, len(s.Cfg.Auth))
 	for k := range s.Cfg.Auth {
-		if k != "passcode" {
+		if k != "passcode" && k != "password" && k != "application_credential_secret" {
 			keys = append(keys, k)
 		}
 	}
@@ -252,16 +262,40 @@ func (s *Session) cacheFile() string {
 	for _, k := range keys {
 		fmt.Fprintf(h, "%s=%s\x00", k, s.Cfg.Auth[k])
 	}
-	return filepath.Join(cacheDir(), hex.EncodeToString(h.Sum(nil))[:32]+".json")
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+func cacheFile(name string) string { return filepath.Join(cacheDir(), name+".json") }
+func keyName(name string) string   { return "openstacg:" + name }
+
+// secretCheck ties a cached token to the secret it was obtained with. It is
+// keyed by the token, so that it tells nothing to who doesn't have it.
+func (s *Session) secretCheck(token string) string {
+	h := hmac.New(sha256.New, []byte(token))
+	fmt.Fprintf(h, "%s\x00%s", s.Cfg.Auth["password"], s.Cfg.Auth["application_credential_secret"])
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Session) loadCache() bool {
-	data, err := os.ReadFile(s.cacheFile())
+	name := s.cacheName()
+	data, err := os.ReadFile(cacheFile(name))
 	if err != nil {
 		return false
 	}
 	var e cacheEntry
-	if json.Unmarshal(data, &e) != nil || e.Token == "" {
+	if json.Unmarshal(data, &e) != nil {
+		return false
+	}
+	if e.Token == "" {
+		tok, err := keyringLoad(keyName(name))
+		if err != nil || len(tok) == 0 {
+			return false
+		}
+		e.Token = string(tok)
+	}
+	// Without a secret it would be prompted for: the token spares that.
+	given := s.Cfg.Auth["password"] != "" || s.Cfg.Auth["application_credential_secret"] != ""
+	if given && !hmac.Equal([]byte(e.Check), []byte(s.secretCheck(e.Token))) {
 		return false
 	}
 	s.setToken(e.Token, e.Body)
@@ -278,27 +312,43 @@ func (s *Session) saveCache() {
 	if !s.Cache || s.token == "" {
 		return
 	}
-	data, err := json.Marshal(cacheEntry{Token: s.token, AuthURL: s.authURL, Body: s.tok})
+	name := s.cacheName()
+	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok}
+	if saveKey(keyName(name), []byte(s.token), time.Until(s.expires)) != nil {
+		e.Token = s.token
+	}
+	data, err := json.Marshal(e)
 	if err != nil {
 		return
 	}
 	if os.MkdirAll(cacheDir(), 0o700) != nil {
 		return
 	}
-	f := s.cacheFile()
 	tmp, err := os.CreateTemp(cacheDir(), ".tok-*")
 	if err != nil {
 		return
 	}
 	_, werr := tmp.Write(data)
-	if tmp.Close() != nil || werr != nil || os.Rename(tmp.Name(), f) != nil {
+	if tmp.Close() != nil || werr != nil || os.Rename(tmp.Name(), cacheFile(name)) != nil {
 		os.Remove(tmp.Name())
 	}
 }
 
 func (s *Session) dropCache() {
-	os.Remove(s.cacheFile())
+	name := s.cacheName()
+	keyringDelete(keyName(name))
+	os.Remove(cacheFile(name))
 	s.cached = false
+}
+
+// ForgetAll removes the cached tokens of all the clouds.
+func ForgetAll() error {
+	files, err := filepath.Glob(filepath.Join(cacheDir(), "*.json"))
+	for _, f := range files {
+		keyringDelete(keyName(strings.TrimSuffix(filepath.Base(f), ".json")))
+		err = errors.Join(err, os.Remove(f))
+	}
+	return err
 }
 
 // Forget removes the cached token (after "token revoke").

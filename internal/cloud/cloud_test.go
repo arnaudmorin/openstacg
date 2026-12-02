@@ -2,8 +2,12 @@ package cloud
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,38 +32,82 @@ func fakeCloud(t *testing.T, auths *int32) *httptest.Server {
 }
 
 func TestTokenCache(t *testing.T) {
+	t.Run("keyring", func(t *testing.T) {
+		if err := keyringSave("openstacg-test", []byte("x"), time.Minute); err != nil {
+			t.Skip("no usable keyring: ", err)
+		}
+		keyringDelete("openstacg-test")
+		testTokenCache(t, false)
+	})
+	t.Run("file", func(t *testing.T) {
+		saveKey = func(string, []byte, time.Duration) error { return errors.New("no keyring") }
+		defer func() { saveKey = keyringSave }()
+		testTokenCache(t, true)
+	})
+}
+
+func testTokenCache(t *testing.T, tokenInFile bool) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	defer ForgetAll()
 	var auths int32
 	srv := fakeCloud(t, &auths)
 	defer srv.Close()
-	cfg := &Config{AuthType: "password", Interface: "public", RegionName: "R1", Verify: true,
-		Auth:      map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p", "project_name": "demo"},
-		Endpoints: map[string]string{}}
 
-	s1, _ := NewSession(cfg, false, true)
-	if err := s1.Authenticate(); err != nil {
-		t.Fatal(err)
-	}
-	s2, _ := NewSession(cfg, false, true)
-	if err := s2.Authenticate(); err != nil {
-		t.Fatal(err)
-	}
-	if !s2.FromCache() || auths != 1 {
-		t.Fatalf("token not reused: cached=%v auths=%d", s2.FromCache(), auths)
-	}
-	if s2.ProjectID() != "p1" {
-		t.Fatalf("project %q", s2.ProjectID())
+	prompts := 0
+	defer func(f func(string) (string, error)) { PromptPassword = f }(PromptPassword)
+	PromptPassword = func(string) (string, error) { prompts++; return "p", nil }
+
+	// open authenticates with a password, prompted for if empty.
+	open := func(password string, wantCached bool) *Session {
+		t.Helper()
+		cfg := &Config{AuthType: "password", Interface: "public", RegionName: "R1", Verify: true,
+			Auth:      map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "project_name": "demo"},
+			Endpoints: map[string]string{}}
+		if password != "" {
+			cfg.Auth["password"] = password
+		}
+		s, err := NewSession(cfg, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Authenticate(); err != nil {
+			t.Fatal(err)
+		}
+		if s.FromCache() != wantCached || s.Token() != "tok" || s.ProjectID() != "p1" {
+			t.Fatalf("cached=%v token=%q project=%q", s.FromCache(), s.Token(), s.ProjectID())
+		}
+		return s
 	}
 
-	other := *cfg
-	other.Auth = map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "other", "project_name": "demo"}
-	s3, _ := NewSession(&other, false, true)
-	if err := s3.Authenticate(); err != nil {
+	open("", false)
+	open("", true)
+	open("p", true)
+	if prompts != 1 || auths != 1 {
+		t.Fatalf("%d prompts, %d auths", prompts, auths)
+	}
+
+	files, _ := filepath.Glob(filepath.Join(cacheDir(), "*"))
+	if len(files) != 1 {
+		t.Fatalf("files: %q", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s3.FromCache() {
-		t.Fatal("a different password must not reuse the cached token")
+	if got := strings.Contains(string(data), `"tok"`); got != tokenInFile {
+		t.Fatalf("token in the file: %v", got)
 	}
+	if st, _ := os.Stat(files[0]); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+
+	open("other", false) // a different password must not reuse the cached token
+	open("other", true).Forget()
+	open("other", false)
+	if err := ForgetAll(); err != nil {
+		t.Fatal(err)
+	}
+	open("other", false)
 }
 
 func TestErrorMessage(t *testing.T) {
