@@ -2,6 +2,7 @@
 package all
 
 import (
+	_ "github.com/arnaudmorin/openstacg/internal/svc/baremetal"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/common"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/compute"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/identity"

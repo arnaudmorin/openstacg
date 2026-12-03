@@ -347,20 +347,45 @@ var statusColor = map[string]string{
 	"down": yellow, "stopped": yellow, "inactive": yellow, "deactivated": yellow, "disabled": yellow, "offline": yellow,
 	"error": red + bold, "error_deleting": red + bold, "error_restoring": red + bold, "error_extending": red + bold,
 	"error_managing": red + bold, "killed": red + bold, "degraded": red, "unknown": red,
+	"power on": green, "power off": yellow, "manageable": cyan, "enroll": yellow, "verifying": cyan,
+	"inspecting": cyan, "cleaning": cyan, "deploying": cyan, "adopting": cyan, "rescuing": cyan,
+	"unrescuing": cyan, "servicing": cyan, "rescue": yellow, "deploy hold": yellow, "clean hold": yellow,
+	"service hold": yellow, "allocating": cyan,
+}
+
+// colColor colors values that only mean a state in one column.
+var colColor = map[string]map[string]string{
+	"maintenance": {"true": yellow},
+	"alive":       {"true": green, "false": red + bold},
 }
 
 var statusCols = map[string]bool{
 	"status": true, "state": true, "power state": true, "power_state": true, "vm_state": true,
 	"provisioning status": true, "provisioning_status": true, "operating status": true, "operating_status": true,
 	"health status": true, "health_status": true, "task state": false,
+	"provision_state": true, "target_power_state": true, "target_provision_state": true,
 }
 
 func (c *Ctx) colorize(col string, s string) string {
-	if !c.app.color || !statusCols[strings.ToLower(col)] {
+	col = strings.ToLower(col)
+	if !c.app.color {
 		return s
 	}
-	if code, ok := statusColor[strings.ToLower(s)]; ok {
+	if code, ok := colColor[col][strings.ToLower(s)]; ok {
 		return code + s + reset
+	}
+	if !statusCols[col] {
+		return s
+	}
+	v := strings.ToLower(s)
+	if code, ok := statusColor[v]; ok {
+		return code + s + reset
+	}
+	switch {
+	case strings.HasSuffix(v, " failed"):
+		return red + bold + s + reset
+	case strings.HasSuffix(v, " wait"), v == "wait call-back":
+		return cyan + s + reset
 	}
 	return s
 }

@@ -247,7 +247,7 @@ func (s *Session) do(rq Req) (*Resp, error) {
 var tagRe = regexp.MustCompile(`<[^>]*>`)
 
 // errorMessage extracts the message of the usual OpenStack error bodies:
-// {"message"}, {"<fault>": {"message"}}, {"NeutronError": {"message"}}, {"error": {"message"}}, {"description"}, {"errors": [{"detail"}]}, {"faultstring"}.
+// {"message"}, {"<fault>": {"message"}}, {"NeutronError": {"message"}}, {"error": {"message"}}, {"description"}, {"errors": [{"detail"}]}, {"faultstring"}, {"error_message": "<one of them>"}.
 func errorMessage(body []byte) string {
 	var m map[string]any
 	if json.Unmarshal(body, &m) != nil {
@@ -268,6 +268,9 @@ func errorMessage(body []byte) string {
 			}
 		}
 	}
+	if msg, ok := m["error_message"].(string); ok {
+		return errorMessage([]byte(msg))
+	}
 	if msg, ok := m["faultstring"].(string); ok {
 		return strings.TrimSpace(strings.SplitN(msg, "\nTraceback", 2)[0])
 	}
@@ -284,7 +287,7 @@ func errorMessage(body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-var secretRe = regexp.MustCompile(`("(?:password|secret|token|passcode|adminPass|admin_pass|original_password|payload|pass_phrase)"\s*:\s*)"[^"]*"`)
+var secretRe = regexp.MustCompile(`("(?:password|secret|token|passcode|adminPass|admin_pass|original_password|rescue_password|payload|pass_phrase)"\s*:\s*)"[^"]*"`)
 
 func (s *Session) debugReq(req *http.Request, body []byte) {
 	if !s.Debug {

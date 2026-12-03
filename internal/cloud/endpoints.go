@@ -19,6 +19,7 @@ var serviceTypes = map[string][]string{
 	"workflow":      {"workflowv2", "workflow"},
 	"load-balancer": {"load-balancer"},
 	"key-manager":   {"key-manager"},
+	"baremetal":     {"baremetal"},
 }
 
 func typesOf(svc string) []string {
@@ -137,7 +138,7 @@ func (s *Session) Endpoint(svc string) (string, error) {
 		if !strings.HasSuffix(u, "/v2") {
 			u += "/v2"
 		}
-	case "key-manager":
+	case "key-manager", "baremetal":
 		if !strings.HasSuffix(u, "/v1") {
 			u += "/v1"
 		}
@@ -165,6 +166,8 @@ func MicroversionHeaders(svc string) map[string]string {
 		return map[string]string{"OpenStack-API-Version": "placement latest"}
 	case "key-manager":
 		return map[string]string{"OpenStack-API-Version": "key-manager latest"}
+	case "baremetal":
+		return map[string]string{"OpenStack-API-Version": "baremetal latest", "X-OpenStack-Ironic-API-Version": "latest"}
 	}
 	return nil
 }

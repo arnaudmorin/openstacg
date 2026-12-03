@@ -116,3 +116,23 @@ func TestOutput(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+func TestColorize(t *testing.T) {
+	c := &Ctx{app: &App{color: true}}
+	for _, tc := range []struct{ col, val, want string }{
+		{"power_state", "power on", green},
+		{"provision_state", "clean wait", cyan},
+		{"provision_state", "deploy failed", red + bold},
+		{"maintenance", "true", yellow},
+		{"maintenance", "false", ""},
+		{"name", "active", ""},
+	} {
+		want := tc.val
+		if tc.want != "" {
+			want = tc.want + tc.val + reset
+		}
+		if got := c.colorize(tc.col, tc.val); got != want {
+			t.Errorf("%s=%s: got %q", tc.col, tc.val, got)
+		}
+	}
+}

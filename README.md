@@ -19,8 +19,8 @@ Or build from sources:
 
 Services: identity v3, compute v2.1, network v2.0 (with BGP, BGP VPN, FWaaS v2, VPNaaS, SFC, TaaS and
 logging), image v2, block storage v3, workflow v2 (mistral), load-balancer v2 (octavia), key-manager
-v1 (barbican), placement, plus quotas, limits, availability zones and versions. Each service
-follows its api-ref; what is left out is listed below.
+v1 (barbican), placement, bare metal v1 (ironic), plus quotas, limits, availability zones and
+versions. Each service follows its api-ref; what is left out is listed below.
 `openstacg --help` lists the commands, `openstacg help <command>` shows one. Command words can be
 abbreviated (`openstacg ser li`).
 
@@ -36,9 +36,10 @@ abbreviated (`openstacg ser li`).
   needs no keystone call. Neutron lists request only the shown columns (`fields=`). `server list`
   only fetches the images it shows, and reads flavors from the server. `token issue` and
   `catalog list` make no call at all. Use `--timing` to see each call.
-- **Microversions.** Compute and block storage requests always ask for the `latest` microversion:
-  no version discovery, no negotiation, no per-command checks. A cloud too old for a feature
-  answers with its own error. `--os-compute-api-version` / `--os-volume-api-version` are ignored.
+- **Microversions.** Microversioned services (compute, block storage, placement, key manager, bare
+  metal) are always asked for the `latest` microversion: no version discovery, no negotiation, no
+  per-command checks. A cloud too old for a feature answers with its own error.
+  `--os-compute-api-version` / `--os-volume-api-version` are ignored.
 - **Output.** `-f table|json|yaml|value`, `-c <column>`, `--sort-column`. Tables are colored on a
   terminal (status values too) and fit the terminal width; `--color never|always` or `NO_COLOR`.
   Values are printed as JSON types (`true`, `null` → empty), not Python repr.
@@ -49,6 +50,12 @@ abbreviated (`openstacg ser li`).
 - Octavia: `loadbalancer member batch update` covers the batch member API; quota keys use the
   api-ref names (`loadbalancer`, `healthmonitor`). Barbican: refs are hrefs, UUIDs or names;
   `secret get --file` writes the payload with mode 0600. Placement: providers can be given by name.
+- Ironic: `baremetal node set/unset` and the other set/unset commands send one JSON Patch;
+  `key=value` values are decoded as JSON when they are valid JSON (`--driver-info ipmi_port=623` sends a
+  number), like ironicclient. Steps, config drives and rules are given inline as JSON or as a JSON/YAML
+  file. `--wait` takes no timeout. `node indicator`, `node vmedia`, `node children list`, runbooks,
+  shards and inspection rules are added (in the api-ref, missing from python-ironicclient or only in
+  recent ones).
 - **Console.** `console connect <server>` attaches the terminal to the serial console (falls back
   to noVNC when the serial console is not enabled, or `--novnc`); on noVNC the text drawn on screen is
   recognized and mirrored. `console screenshot <server> [--type 'root\r'] [--wait 3s]` prints the
@@ -78,10 +85,11 @@ fish:
 ## Dropped
 
 Federation (identity providers, mappings, protocols, service providers, SAML), OAuth consumers and
-tokens, EC2 credentials, registered limits, glance metadefs, object store, `project
-cleanup`, `module list`, the interactive mode, `--extra-property`, image signing, deprecated or
-removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor stats
-show`, PKI tokens...), deprecated aliases and flags.
+tokens, EC2 credentials, ironic chassis and agent APIs (lookup, heartbeat), `baremetal create` from a
+file, config drives built from a directory, registered limits, glance metadefs, object store,
+`project cleanup`, `module list`, the interactive mode, `--extra-property`, image signing,
+deprecated or removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor
+stats show`, PKI tokens...), deprecated aliases and flags.
 Auth types: password, token, v3applicationcredential, v3totp, admin_token and none (no OIDC/SAML).
 
 ## Layout
