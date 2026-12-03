@@ -123,3 +123,80 @@ func TestErrorMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicClouds(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("OS_CLIENT_CONFIG_FILE", "")
+	t.Setenv("OS_CLIENT_SECURE_FILE", "")
+	write := func(name, data string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("clouds-public.yaml", `public-clouds:
+  rackspace:
+    auth:
+      auth_url: https://identity.example.com/v3
+      user_domain_name: Default
+    region_name: DFW
+  other:
+    region_name: OTHER
+`)
+	write("clouds.yaml", `clouds:
+  infra:
+    cloud: rackspace
+    auth:
+      username: openstack
+      user_domain_name: Custom
+  prof:
+    profile: other
+    cloud: rackspace
+`)
+	c, err := Load(map[string]string{"cloud": "infra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Auth["auth_url"] != "https://identity.example.com/v3" || c.Auth["username"] != "openstack" ||
+		c.Auth["user_domain_name"] != "Custom" || c.RegionName != "DFW" {
+		t.Fatalf("got %+v", c)
+	}
+	if c, err = Load(map[string]string{"cloud": "prof"}); err != nil || c.RegionName != "OTHER" {
+		t.Fatalf("profile should win over cloud: %+v %v", c, err)
+	}
+}
+
+func TestPublicCloudsInline(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("OS_CLIENT_CONFIG_FILE", "")
+	t.Setenv("OS_CLIENT_SECURE_FILE", "")
+	data := `clouds:
+  OVH_BHS:
+    profile: OVH
+    region_name: BHS5
+public-clouds:
+  OVH:
+    auth_url: "https://auth.example.net/v3"
+    identity_api_version: 3
+    auth:
+      user_domain_name: "Default"
+      tenant_id: "91ba0d840b5a4ffaade856fbe4372398"
+      tenant_name: "9447394353246462"
+      username: "user"
+      password: "pw"
+`
+	if err := os.WriteFile(filepath.Join(dir, "clouds.yaml"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(map[string]string{"cloud": "OVH_BHS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Auth["auth_url"] != "https://auth.example.net/v3" || c.Auth["project_id"] != "91ba0d840b5a4ffaade856fbe4372398" ||
+		c.Auth["username"] != "user" || c.RegionName != "BHS5" || c.AuthType != "password" {
+		t.Fatalf("got %+v", c)
+	}
+}

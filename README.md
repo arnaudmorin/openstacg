@@ -12,6 +12,10 @@ Each push to `master` publishes a release (`0.1.<build number>`) with binaries f
     curl -Lo openstacg https://github.com/arnaudmorin/openstacg/releases/latest/download/openstacg
     chmod +x openstacg
 
+Or install it with Go (1.26 or later), into `$GOBIN`, else `$(go env GOPATH)/bin`:
+
+    go install github.com/arnaudmorin/openstacg/cmd/openstacg@latest
+
 Or build from sources:
 
     make            # builds bin/openstacg

@@ -132,11 +132,17 @@ func Load(opts map[string]string) (*Config, error) {
 		if !ok {
 			return nil, fmt.Errorf("cloud %q not found in clouds.yaml", cloudName)
 		}
-		if prof := str(c["profile"]); prof != "" {
+		prof := str(c["profile"])
+		if prof == "" {
+			prof = str(c["cloud"])
+		}
+		if prof != "" {
 			public := loadYAML([]string{"clouds-public.yaml", "clouds-public.yml"}, "")
-			ps, _ := public["public-clouds"].(map[string]any)
-			if p, ok := ps[prof].(map[string]any); ok {
-				cfg = merge(cfg, p)
+			for _, f := range []map[string]any{public, clouds} {
+				ps, _ := f["public-clouds"].(map[string]any)
+				if p, ok := ps[prof].(map[string]any); ok {
+					cfg = merge(cfg, p)
+				}
 			}
 		}
 		cfg = merge(cfg, c)
@@ -148,6 +154,11 @@ func Load(opts map[string]string) (*Config, error) {
 		}
 	}
 	c := &Config{Name: cloudName, Auth: map[string]string{}, Endpoints: map[string]string{}, Verify: true}
+	for _, k := range append(AuthKeys, "tenant_name", "tenant_id") {
+		if v := str(cfg[k]); v != "" {
+			c.Auth[k] = v
+		}
+	}
 	auth, _ := cfg["auth"].(map[string]any)
 	for k, v := range auth {
 		c.Auth[k] = str(v)
