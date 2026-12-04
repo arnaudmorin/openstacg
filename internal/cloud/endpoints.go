@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -10,16 +11,18 @@ import (
 
 // Catalog types accepted for each service (service-types-authority aliases).
 var serviceTypes = map[string][]string{
-	"compute":       {"compute"},
-	"identity":      {"identity"},
-	"image":         {"image"},
-	"network":       {"network"},
-	"volume":        {"block-storage", "volumev3", "volume", "block-store"},
-	"placement":     {"placement"},
-	"workflow":      {"workflowv2", "workflow"},
-	"load-balancer": {"load-balancer"},
-	"key-manager":   {"key-manager"},
-	"baremetal":     {"baremetal"},
+	"compute":            {"compute"},
+	"identity":           {"identity"},
+	"image":              {"image"},
+	"network":            {"network"},
+	"volume":             {"block-storage", "volumev3", "volume", "block-store"},
+	"placement":          {"placement"},
+	"workflow":           {"workflowv2", "workflow"},
+	"load-balancer":      {"load-balancer"},
+	"key-manager":        {"key-manager"},
+	"baremetal":          {"baremetal"},
+	"shared-file-system": {"shared-file-system", "sharev2", "share"},
+	"dns":                {"dns"},
 }
 
 func typesOf(svc string) []string {
@@ -93,6 +96,7 @@ var (
 	reImage    = regexp.MustCompile(`/v2(\.\d+)?$`)
 	reVolumeV3 = regexp.MustCompile(`/v3(/[^/]+)?$`)
 	reVolumeV2 = regexp.MustCompile(`/v[12](/[^/]+)?$`)
+	reShare    = regexp.MustCompile(`/v2(/[^/]+)?$`)
 )
 
 // Endpoint returns the versioned base URL of a service.
@@ -134,13 +138,17 @@ func (s *Session) Endpoint(svc string) (string, error) {
 		if !reImage.MatchString(u) {
 			u += "/v2"
 		}
-	case "workflow", "load-balancer":
+	case "workflow", "load-balancer", "dns":
 		if !strings.HasSuffix(u, "/v2") {
 			u += "/v2"
 		}
 	case "key-manager", "baremetal":
 		if !strings.HasSuffix(u, "/v1") {
 			u += "/v1"
+		}
+	case "shared-file-system":
+		if !reShare.MatchString(u) {
+			u += "/v2"
 		}
 	case "volume":
 		if !reVolumeV3.MatchString(u) {
@@ -170,6 +178,55 @@ func MicroversionHeaders(svc string) map[string]string {
 		return map[string]string{"OpenStack-API-Version": "baremetal latest", "X-OpenStack-Ironic-API-Version": "latest"}
 	}
 	return nil
+}
+
+// VersionHeaders returns the microversion headers of svc. Manila takes no
+// "latest": its maximum is read once and kept with the cached token.
+func (s *Session) VersionHeaders(svc string) (map[string]string, error) {
+	if svc != "shared-file-system" {
+		return MicroversionHeaders(svc), nil
+	}
+	v, err := s.maxVersion(svc)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"X-OpenStack-Manila-API-Version": v, "X-OpenStack-Manila-API-Experimental": "True"}, nil
+}
+
+func (s *Session) maxVersion(svc string) (string, error) {
+	if v := s.versions[svc]; v != "" {
+		return v, nil
+	}
+	ep, err := s.Endpoint(svc)
+	if err != nil {
+		return "", err
+	}
+	r, err := s.Do(Req{Method: "GET", URL: reShare.ReplaceAllString(ep, "/v2/")})
+	if err != nil {
+		return "", fmt.Errorf("%s version discovery: %w", svc, err)
+	}
+	var doc struct {
+		Version  map[string]any   `json:"version"`
+		Versions []map[string]any `json:"versions"`
+	}
+	if err := json.Unmarshal(r.Body, &doc); err != nil {
+		return "", fmt.Errorf("%s version discovery: %w", svc, err)
+	}
+	v := str(doc.Version["version"])
+	for _, d := range doc.Versions {
+		if strings.HasPrefix(str(d["id"]), "v2") {
+			v = str(d["version"])
+		}
+	}
+	if v == "" {
+		return "", fmt.Errorf("%s version discovery: no maximum version in %s", svc, r.Body)
+	}
+	if s.versions == nil {
+		s.versions = map[string]string{}
+	}
+	s.versions[svc] = v
+	s.saveCache()
+	return v, nil
 }
 
 // JoinURL joins base and path; an absolute path wins.

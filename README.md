@@ -23,8 +23,9 @@ Or build from sources:
 
 Services: identity v3, compute v2.1, network v2.0 (with BGP, BGP VPN, FWaaS v2, VPNaaS, SFC, TaaS and
 logging), image v2, block storage v3, workflow v2 (mistral), load-balancer v2 (octavia), key-manager
-v1 (barbican), placement, bare metal v1 (ironic), plus quotas, limits, availability zones and
-versions. Each service follows its api-ref; what is left out is listed below.
+v1 (barbican), placement, bare metal v1 (ironic), shared file systems v2 (manila), DNS v2
+(designate), plus quotas, limits, availability zones and versions. Each service follows its
+api-ref; what is left out is listed below.
 `openstacg --help` lists the commands, `openstacg help <command>` shows one. Command words can be
 abbreviated (`openstacg ser li`).
 
@@ -43,7 +44,8 @@ abbreviated (`openstacg ser li`).
 - **Microversions.** Microversioned services (compute, block storage, placement, key manager, bare
   metal) are always asked for the `latest` microversion: no version discovery, no negotiation, no
   per-command checks. A cloud too old for a feature answers with its own error.
-  `--os-compute-api-version` / `--os-volume-api-version` are ignored.
+  `--os-compute-api-version` / `--os-volume-api-version` are ignored. Manila has no `latest`: its
+  maximum microversion is read once and kept with the cached token.
 - **Output.** `-f table|json|yaml|value`, `-c <column>`, `--sort-column`. Tables are colored on a
   terminal (status values too) and fit the terminal width; `--color never|always` or `NO_COLOR`.
   Values are printed as JSON types (`true`, `null` → empty), not Python repr.
@@ -60,6 +62,15 @@ abbreviated (`openstacg ser li`).
   file. `--wait` takes no timeout. `node indicator`, `node vmedia`, `node children list`, runbooks,
   shards and inspection rules are added (in the api-ref, missing from python-ironicclient or only in
   recent ones).
+- Manila: `share resize` extends or shrinks; `--force` on deletes uses the force-delete action;
+  `set --status` resets the status (admin). Metadata is `--property`. `share export location
+  set/unset`, share network subnet metadata, QoS types, resource locks, transfers and backups are
+  covered.
+- Designate: zone and recordset names may omit the final dot, and recordset names may be relative to
+  the zone (`www`, `@`), like designateclient. `--all-projects`, `--sudo-project-id`,
+  `--edit-managed`, `--hard-delete` and `--delete-shares` send the matching headers. `zone create/set`,
+  `recordset create/set/delete` take `--wait`. `zone nameserver list`, `zone pool move`, `dns pool
+  list/show` and `dns limit list` are added.
 - **Console.** `console connect <server>` attaches the terminal to the serial console (falls back
   to noVNC when the serial console is not enabled, or `--novnc`); on noVNC the text drawn on screen is
   recognized and mirrored. `console screenshot <server> [--type 'root\r'] [--wait 3s]` prints the
@@ -90,7 +101,8 @@ fish:
 
 Federation (identity providers, mappings, protocols, service providers, SAML), OAuth consumers and
 tokens, EC2 credentials, ironic chassis and agent APIs (lookup, heartbeat), `baremetal create` from a
-file, config drives built from a directory, registered limits, glance metadefs, object store,
+file, config drives built from a directory, manila's deprecated `os-share-manage` and `access_list`
+APIs, registered limits, glance metadefs, object store,
 `project cleanup`, `module list`, the interactive mode, `--extra-property`, image signing,
 deprecated or removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor
 stats show`, PKI tokens...), deprecated aliases and flags.

@@ -234,6 +234,8 @@ type cacheEntry struct {
 	Check   string         `json:"check"`
 	AuthURL string         `json:"auth_url"`
 	Body    map[string]any `json:"body"`
+	// Versions are the maximum microversions of the services without "latest".
+	Versions map[string]string `json:"versions,omitempty"`
 }
 
 // saveKey stores a token in the keyring; tests replace it.
@@ -304,6 +306,7 @@ func (s *Session) loadCache() bool {
 		return false
 	}
 	s.authURL = e.AuthURL
+	s.versions = e.Versions
 	s.cached = true
 	return true
 }
@@ -313,7 +316,7 @@ func (s *Session) saveCache() {
 		return
 	}
 	name := s.cacheName()
-	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok}
+	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok, Versions: s.versions}
 	if saveKey(keyName(name), []byte(s.token), time.Until(s.expires)) != nil {
 		e.Token = s.token
 	}

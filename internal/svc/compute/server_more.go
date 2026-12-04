@@ -209,20 +209,8 @@ func shrIDs(c *cli.Ctx) (string, string, error) {
 	if cli.IsID(ref) {
 		return id, ref, nil
 	}
-	var last error
-	for _, s := range []string{"shared-file-system", "sharev2"} {
-		r := resShare
-		r.Svc = s
-		sh, err := c.FindID(r, ref)
-		if err == nil {
-			return id, sh, nil
-		}
-		last = err
-		if _, ok := err.(*cli.NotFoundError); ok {
-			break
-		}
-	}
-	return "", "", last
+	sh, err := c.FindID(resShare, ref)
+	return id, sh, err
 }
 
 func volIDs(c *cli.Ctx, vol string) (string, string, error) {

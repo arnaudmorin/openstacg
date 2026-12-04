@@ -17,10 +17,19 @@ import (
 type M = map[string]any
 
 type Ctx struct {
-	Cmd *Cmd
-	Out io.Writer
-	app *App
-	p   *parsed
+	Cmd     *Cmd
+	Out     io.Writer
+	app     *App
+	p       *parsed
+	headers map[string]map[string]string
+}
+
+// SetHeaders adds headers to every request this command sends to svc.
+func (c *Ctx) SetHeaders(svc string, h map[string]string) {
+	if c.headers == nil {
+		c.headers = map[string]map[string]string{}
+	}
+	c.headers[svc] = h
 }
 
 func (c *Ctx) Str(name string) string {
@@ -145,7 +154,17 @@ func (c *Ctx) Do(svc string, r cloud.Req) (*cloud.Resp, error) {
 		return nil, err
 	}
 	r.URL = cloud.JoinURL(ep, r.URL)
-	for k, v := range cloud.MicroversionHeaders(svc) {
+	hdrs, err := s.VersionHeaders(svc)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range c.headers[svc] {
+		if hdrs == nil {
+			hdrs = map[string]string{}
+		}
+		hdrs[k] = v
+	}
+	for k, v := range hdrs {
 		if r.Headers == nil {
 			r.Headers = map[string]string{}
 		}

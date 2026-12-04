@@ -200,3 +200,47 @@ public-clouds:
 		t.Fatalf("got %+v", c)
 	}
 }
+
+func TestManilaVersionCached(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	saveKey = func(string, []byte, time.Duration) error { return errors.New("no keyring") }
+	defer func() { saveKey = keyringSave }()
+	var srv *httptest.Server
+	var discoveries int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v3/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Subject-Token", "tok")
+		w.WriteHeader(201)
+		json.NewEncoder(w).Encode(map[string]any{"token": map[string]any{
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"project":    map[string]any{"id": "p1", "name": "demo", "domain": map[string]any{"id": "default"}},
+			"catalog": []any{map[string]any{"type": "sharev2", "endpoints": []any{
+				map[string]any{"interface": "public", "region_id": "R1", "url": srv.URL + "/share/v2/p1"}}}},
+		}})
+	})
+	mux.HandleFunc("GET /share/v2/", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&discoveries, 1)
+		w.Write([]byte(`{"versions":[{"id":"v2.0","version":"2.87"}]}`))
+	})
+	srv = httptest.NewServer(mux)
+	defer srv.Close()
+	for i := 0; i < 2; i++ {
+		cfg := &Config{AuthType: "password", Interface: "public", RegionName: "R1", Verify: true,
+			Auth:      map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p", "project_name": "demo"},
+			Endpoints: map[string]string{}}
+		s, err := NewSession(cfg, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Authenticate(); err != nil {
+			t.Fatal(err)
+		}
+		h, err := s.VersionHeaders("shared-file-system")
+		if err != nil || h["X-OpenStack-Manila-API-Version"] != "2.87" {
+			t.Fatalf("headers %v, %v", h, err)
+		}
+	}
+	if discoveries != 1 {
+		t.Fatalf("%d version discoveries", discoveries)
+	}
+}

@@ -30,6 +30,7 @@ type Session struct {
 	cached    bool
 	authURL   string
 	endpoints map[string]string
+	versions  map[string]string
 }
 
 type Timing struct {
