@@ -29,6 +29,7 @@ type Flag struct {
 	Choices  []string
 	Required bool
 	Fold     bool // value upper-cased before the choice check
+	Alias    string
 }
 
 func Str(name, help string) Flag  { return Flag{Name: name, Help: help, Kind: KStr} }
@@ -43,6 +44,7 @@ func (f Flag) Def(v string) Flag      { f.Default = v; return f }
 func (f Flag) OneOf(c ...string) Flag { f.Choices = c; return f }
 func (f Flag) Sh(s string) Flag       { f.Short = s; return f }
 func (f Flag) Upper() Flag            { f.Fold = true; return f }
+func (f Flag) AliasOf(n string) Flag  { f.Alias = n; f.Help = "Alias of --" + n; return f }
 func (f Flag) takesValue() bool       { return f.Kind != KBool }
 func (f Flag) meta() string {
 	if f.Metavar != "" {
@@ -166,13 +168,39 @@ func (e *ParseError) Error() string { return e.Msg }
 
 func perr(f string, a ...any) error { return &ParseError{fmt.Sprintf(f, a...)} }
 
+// lookup also accepts an unambiguous prefix of a long flag, as argparse does.
 func lookup(fs []Flag, tok string) (Flag, bool) {
 	for _, f := range fs {
 		if tok == "--"+f.Name || (f.Short != "" && tok == "-"+f.Short) {
 			return f, true
 		}
 	}
+	if m := prefixed(fs, tok); len(m) == 1 {
+		return m[0], true
+	}
 	return Flag{}, false
+}
+
+func prefixed(fs []Flag, tok string) []Flag {
+	var out []Flag
+	seen := map[string]bool{}
+	if !strings.HasPrefix(tok, "--") || len(tok) < 3 {
+		return nil
+	}
+	for _, f := range fs {
+		if !strings.HasPrefix("--"+f.Name, tok) {
+			continue
+		}
+		key := f.Name
+		if f.Alias != "" {
+			key = f.Alias
+		}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // parse parses argv against flags (command flags first, then globals) and
@@ -194,6 +222,13 @@ func parse(argv []string, flags []Flag, args []Arg) (*parsed, error) {
 		name, val, hasVal := strings.Cut(tok, "=")
 		f, ok := lookup(flags, name)
 		if !ok {
+			if m := prefixed(flags, name); len(m) > 1 {
+				names := make([]string, len(m))
+				for i, f := range m {
+					names[i] = "--" + f.Name
+				}
+				return nil, perr("ambiguous flag %s: could match %s", name, strings.Join(names, ", "))
+			}
 			return nil, perr("unknown flag %s%s", name, suggestFlag(flags, name))
 		}
 		if !f.takesValue() {

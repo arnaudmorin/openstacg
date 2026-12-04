@@ -51,6 +51,22 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func TestParsePrefix(t *testing.T) {
+	fs := []Flag{List("network", ""), Str("keypair", ""), Str("key-name", "").AliasOf("keypair"), Str("nic", ""), Bool("no-keypair", "")}
+	p, err := parse([]string{"--net", "n1", "--key=k", "--nic", "x", "--no-k", "s"}, fs, []Arg{Pos("name", "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Ctx{p: p}
+	if c.List("network")[0] != "n1" || c.Str("keypair") != "k" || c.Str("nic") != "x" || !c.Bool("no-keypair") {
+		t.Fatalf("bad values: %#v", p.vals)
+	}
+	_, err = parse([]string{"--n", "a", "s"}, fs, []Arg{Pos("name", "")})
+	if err == nil || !strings.Contains(err.Error(), "ambiguous flag --n") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestPositionalLayout(t *testing.T) {
 	p, err := parse([]string{"a", "b", "c"}, nil, []Arg{PosMany("many", ""), Pos("last", "")})
 	if err != nil {

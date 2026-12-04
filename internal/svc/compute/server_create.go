@@ -33,7 +33,7 @@ func init() {
 			cli.List("security-group", "Security group for the server ports (name or ID) (repeatable)"),
 			cli.Bool("no-security-group", "Do not associate a security group"),
 			cli.Str("keypair", "Keypair to inject into the server"),
-			cli.Str("key-name", "Alias of --keypair"),
+			cli.Str("key-name", "").AliasOf("keypair"),
 			cli.KV("property", "Set a property (metadata) on the server (repeatable)"),
 			cli.Str("user-data", "User data file to serve from the metadata server (- for stdin)").Meta("<file>"),
 			cli.Str("description", "Server description"),
