@@ -67,6 +67,28 @@ func TestParsePrefix(t *testing.T) {
 	}
 }
 
+func TestParseImplicit(t *testing.T) {
+	fs := []Flag{Int("watch", "").Opt("1")}
+	for _, tc := range []struct {
+		argv       []string
+		watch, arg string
+	}{
+		{[]string{"--watch", "z"}, "1", "z"},
+		{[]string{"--watch", "5", "z"}, "5", "z"},
+		{[]string{"--watch=7", "z"}, "7", "z"},
+		{[]string{"z", "--watch"}, "1", "z"},
+	} {
+		p, err := parse(tc.argv, fs, []Arg{Pos("name", "")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &Ctx{p: p}
+		if c.Str("watch") != tc.watch || c.Arg("name") != tc.arg {
+			t.Errorf("%v: watch %q name %q", tc.argv, c.Str("watch"), c.Arg("name"))
+		}
+	}
+}
+
 func TestPositionalLayout(t *testing.T) {
 	p, err := parse([]string{"a", "b", "c"}, nil, []Arg{PosMany("many", ""), Pos("last", "")})
 	if err != nil {

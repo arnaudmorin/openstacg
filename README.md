@@ -48,7 +48,8 @@ abbreviated (`openstacg ser li`).
   maximum microversion is read once and kept with the cached token.
 - **Output.** `-f table|json|yaml|value`, `-c <column>`, `--sort-column`. Tables are colored on a
   terminal (status values too) and fit the terminal width; `--color never|always` or `NO_COLOR`.
-  Values are printed as JSON types (`true`, `null` → empty), not Python repr.
+  Values are printed as JSON types (`true`, `null` → empty), not Python repr. List commands take
+  `--watch [N]` to refresh the list every N seconds (default 1), like `watch`.
 - Global flags (`--os-*`, `--debug`, `--timing`) can be put anywhere on the line.
 - Mistral: input, params and env values are sent as JSON objects (per the api-ref), given inline or
   as a JSON/YAML file. `event trigger update` is added (in the api-ref, missing from

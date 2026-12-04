@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -171,6 +172,9 @@ func (a *App) run(argv []string) int {
 	a.setup(p)
 	start := time.Now()
 	ctx := &Ctx{Cmd: cmd, app: a, p: p, Out: a.Stdout}
+	if p.set["watch"] {
+		return a.watch(cmd, p, argv)
+	}
 	err = cmd.Run(ctx)
 	if p.set["timing"] && a.session != nil {
 		a.printTiming(time.Since(start))
@@ -439,5 +443,22 @@ func (a *App) flagTable(fs []Flag) {
 			pad = 0
 		}
 		fmt.Fprintf(a.Stdout, "  %s%s%s%s\n", a.paint(cyan, left[i]), strings.Repeat(" ", pad), sep, help)
+	}
+}
+
+// watch reruns a list command, redrawing the screen only once a run is done.
+func (a *App) watch(cmd *Cmd, p *parsed, argv []string) int {
+	every := time.Duration(max(1, (&Ctx{p: p}).Int("watch"))) * time.Second
+	for {
+		var buf bytes.Buffer
+		err := cmd.Run(&Ctx{Cmd: cmd, app: a, p: p, Out: &buf})
+		fmt.Fprint(a.Stdout, "\x1b[H\x1b[2J")
+		fmt.Fprintf(a.Stdout, "%s%s\n\n", a.paint(bold, fmt.Sprintf("Every %s: %s %s", every, Prog, strings.Join(argv, " "))),
+			a.paint(dim, "  "+time.Now().Format("15:04:05")))
+		a.Stdout.Write(buf.Bytes())
+		if err != nil {
+			fmt.Fprintf(a.Stdout, "%s %v\n", a.paint(red+bold, "Error:"), err)
+		}
+		time.Sleep(every)
 	}
 }

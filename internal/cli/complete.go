@@ -34,7 +34,7 @@ func (a *App) completeWords(words []string, desc bool) {
 		pending = nil
 		if strings.HasPrefix(w, "-") && len(w) > 1 {
 			f, ok := lookup(flagsOf(cmd), strings.SplitN(w, "=", 2)[0])
-			if ok && f.takesValue() && !strings.Contains(w, "=") {
+			if ok && f.takesValue() && f.Implicit == "" && !strings.Contains(w, "=") {
 				if i == len(prev)-1 {
 					pending = &f
 				}

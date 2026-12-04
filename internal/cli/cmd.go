@@ -30,6 +30,7 @@ type Flag struct {
 	Required bool
 	Fold     bool // value upper-cased before the choice check
 	Alias    string
+	Implicit string // value used when the flag is given without one
 }
 
 func Str(name, help string) Flag  { return Flag{Name: name, Help: help, Kind: KStr} }
@@ -44,6 +45,7 @@ func (f Flag) Def(v string) Flag      { f.Default = v; return f }
 func (f Flag) OneOf(c ...string) Flag { f.Choices = c; return f }
 func (f Flag) Sh(s string) Flag       { f.Short = s; return f }
 func (f Flag) Upper() Flag            { f.Fold = true; return f }
+func (f Flag) Opt(v string) Flag      { f.Implicit = v; return f }
 func (f Flag) AliasOf(n string) Flag  { f.Alias = n; f.Help = "Alias of --" + n; return f }
 func (f Flag) takesValue() bool       { return f.Kind != KBool }
 func (f Flag) meta() string {
@@ -142,6 +144,7 @@ var outputFlags = []Flag{
 var listFlags = []Flag{
 	List("sort-column", "Sort by this column (repeatable)").Meta("<column>"),
 	Bool("sort-descending", "Sort in descending order"),
+	Int("watch", "Refresh the list every <seconds> (default 1) until interrupted").Opt("1").Meta("[<seconds>]"),
 }
 
 func (c *Cmd) allFlags() []Flag {
@@ -248,7 +251,13 @@ func parse(argv []string, flags []Flag, args []Arg) (*parsed, error) {
 			p.order = append(p.order, [2]string{f.Name, ""})
 			continue
 		}
-		if !hasVal {
+		if !hasVal && f.Implicit != "" {
+			val = f.Implicit
+			if _, err := strconv.Atoi(argv[min(i+1, len(argv)-1)]); err == nil && i+1 < len(argv) {
+				i++
+				val = argv[i]
+			}
+		} else if !hasVal {
 			if i+1 >= len(argv) {
 				return nil, perr("flag %s needs a value", name)
 			}
