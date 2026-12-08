@@ -98,6 +98,12 @@ fish:
 
     openstacg complete fish > ~/.config/fish/completions/openstacg.fish
 
+To use a short `o` alias with completion in bash:
+
+    alias o=openstacg
+    source <(openstacg complete bash)
+    complete -o default -F _openstacg o
+
 ## Dropped
 
 Federation (identity providers, mappings, protocols, service providers, SAML), OAuth consumers and
