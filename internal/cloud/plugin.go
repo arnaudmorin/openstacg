@@ -63,12 +63,14 @@ func (s *Session) authPlugin() error {
 		o.Body = t
 	}
 	s.setToken(o.Token, o.Body)
+	s.mu.Lock()
 	if t, err := time.Parse(time.RFC3339, o.ExpiresAt); err == nil && (s.expires.IsZero() || t.Before(s.expires)) {
 		s.expires = t
 	}
 	s.authHeaders = o.Headers
 	s.authURL = v3URL(c.Auth["auth_url"])
 	s.cached = false
+	s.mu.Unlock()
 	s.saveCache()
 	return nil
 }

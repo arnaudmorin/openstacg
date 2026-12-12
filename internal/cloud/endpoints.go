@@ -63,6 +63,8 @@ func (s *Session) catalogURL(svc string) (string, error) {
 
 // Regions returns the regions in the catalog exposing svc.
 func (s *Session) Regions(svc string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	seen := map[string]bool{}
 	var out []string
 	for _, e := range s.catalog {
@@ -101,6 +103,8 @@ var (
 
 // Endpoint returns the versioned base URL of a service.
 func (s *Session) Endpoint(svc string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if u, ok := s.endpoints[svc]; ok {
 		return u, nil
 	}
@@ -192,7 +196,10 @@ func (s *Session) VersionHeaders(svc string) (map[string]string, error) {
 }
 
 func (s *Session) maxVersion(svc string) (string, error) {
-	if v := s.versions[svc]; v != "" {
+	s.mu.RLock()
+	v := s.versions[svc]
+	s.mu.RUnlock()
+	if v != "" {
 		return v, nil
 	}
 	ep, err := s.Endpoint(svc)
@@ -210,7 +217,7 @@ func (s *Session) maxVersion(svc string) (string, error) {
 	if err := json.Unmarshal(r.Body, &doc); err != nil {
 		return "", fmt.Errorf("%s version discovery: %w", svc, err)
 	}
-	v := str(doc.Version["version"])
+	v = str(doc.Version["version"])
 	for _, d := range doc.Versions {
 		if strings.HasPrefix(str(d["id"]), "v2") {
 			v = str(d["version"])
@@ -219,10 +226,12 @@ func (s *Session) maxVersion(svc string) (string, error) {
 	if v == "" {
 		return "", fmt.Errorf("%s version discovery: no maximum version in %s", svc, r.Body)
 	}
+	s.mu.Lock()
 	if s.versions == nil {
 		s.versions = map[string]string{}
 	}
 	s.versions[svc] = v
+	s.mu.Unlock()
 	s.saveCache()
 	return v, nil
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -52,7 +53,9 @@ func (s *Session) authenticate(useCache bool) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
 	s.authURL = base
+	s.mu.Unlock()
 	var identity map[string]any
 	switch s.Cfg.AuthType {
 	case "password", "v3password":
@@ -98,7 +101,9 @@ func (s *Session) authenticate(useCache bool) error {
 		return err
 	}
 	s.setToken(r.Header.Get("X-Subject-Token"), m["token"])
+	s.mu.Lock()
 	s.cached = false
+	s.mu.Unlock()
 	s.saveCache()
 	return nil
 }
@@ -112,6 +117,8 @@ func builtinAuth(t string) bool {
 }
 
 func (s *Session) setToken(tok string, body any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.token = tok
 	s.tok, _ = body.(map[string]any)
 	s.catalog, _ = s.tok["catalog"].([]any)
@@ -189,13 +196,15 @@ func (s *Session) userIdentity() map[string]any {
 	return u
 }
 
-func (s *Session) Token() string               { return s.token }
-func (s *Session) TokenBody() map[string]any   { return s.tok }
-func (s *Session) TokenExpires() time.Time     { return s.expires }
-func (s *Session) Catalog() []any              { return s.catalog }
-func (s *Session) AuthURL() string             { return s.authURL }
-func (s *Session) FromCache() bool             { return s.cached }
-func (s *Session) tokField(k, f string) string { return str(dig(s.tok, k, f)) }
+func (s *Session) Token() string             { s.mu.RLock(); defer s.mu.RUnlock(); return s.token }
+func (s *Session) TokenBody() map[string]any { s.mu.RLock(); defer s.mu.RUnlock(); return s.tok }
+func (s *Session) TokenExpires() time.Time   { s.mu.RLock(); defer s.mu.RUnlock(); return s.expires }
+func (s *Session) Catalog() []any            { s.mu.RLock(); defer s.mu.RUnlock(); return s.catalog }
+func (s *Session) AuthURL() string           { s.mu.RLock(); defer s.mu.RUnlock(); return s.authURL }
+func (s *Session) FromCache() bool           { s.mu.RLock(); defer s.mu.RUnlock(); return s.cached }
+func (s *Session) tokField(k ...string) string {
+	return str(dig(s.TokenBody(), k...))
+}
 
 func (s *Session) ProjectID() string {
 	if v := s.tokField("project", "id"); v != "" {
@@ -214,11 +223,11 @@ func (s *Session) UserName() string { return s.tokField("user", "name") }
 
 // ProjectDomain returns the id and name of the scoped project's domain.
 func (s *Session) ProjectDomain() (string, string) {
-	return str(dig(s.tok, "project", "domain", "id")), str(dig(s.tok, "project", "domain", "name"))
+	return s.tokField("project", "domain", "id"), s.tokField("project", "domain", "name")
 }
 
 func (s *Session) UserDomain() (string, string) {
-	return str(dig(s.tok, "user", "domain", "id")), str(dig(s.tok, "user", "domain", "name"))
+	return s.tokField("user", "domain", "id"), s.tokField("user", "domain", "name")
 }
 
 func dig(m map[string]any, keys ...string) any {
@@ -344,18 +353,22 @@ func (s *Session) loadCache() bool {
 }
 
 func (s *Session) saveCache() {
-	if !s.Cache || s.token == "" {
+	s.mu.RLock()
+	token, expires, headers := s.token, s.expires, s.authHeaders
+	e := cacheEntry{AuthURL: s.authURL, Body: s.tok, Versions: maps.Clone(s.versions), Expires: expires}
+	s.mu.RUnlock()
+	if !s.Cache || token == "" {
 		return
 	}
 	name := s.cacheName()
-	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok, Versions: s.versions, Expires: s.expires}
-	val := s.token
-	if len(s.authHeaders) > 0 {
-		h, _ := json.Marshal(s.authHeaders)
+	e.Check = s.secretCheck(token)
+	val := token
+	if len(headers) > 0 {
+		h, _ := json.Marshal(headers)
 		val += "\n" + string(h)
 	}
-	if saveKey(keyName(name), []byte(val), time.Until(s.expires)) != nil {
-		e.Token, e.Headers = s.token, s.authHeaders
+	if saveKey(keyName(name), []byte(val), time.Until(expires)) != nil {
+		e.Token, e.Headers = token, headers
 	}
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -375,10 +388,16 @@ func (s *Session) saveCache() {
 }
 
 func (s *Session) dropCache() {
+	s.removeCache()
+	s.mu.Lock()
+	s.cached = false
+	s.mu.Unlock()
+}
+
+func (s *Session) removeCache() {
 	name := s.cacheName()
 	keyringDelete(keyName(name))
 	os.Remove(cacheFile(name))
-	s.cached = false
 }
 
 // ForgetAll removes the cached tokens of all the clouds.

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>openstacg</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <a class="brand" href="#/" aria-label="openstacg"></a>
+    <nav class="nav" aria-label="Sections"></nav>
+    <div class="spacer"></div>
+  </aside>
+  <div class="main">
+    <header class="bar">
+      <div class="title title-l"></div>
+      <button class="search" type="button" aria-label="Search or run a command">
+        <span>Search or run a command</span><kbd>Ctrl K</kbd>
+      </button>
+      <button class="icon-btn activity" type="button" aria-label="Activity" title="Activity"></button>
+      <div class="who body-s"></div>
+    </header>
+    <main class="content" tabindex="-1"></main>
+  </div>
+</div>
+<svg id="line" aria-hidden="true"><path class="base"/><path class="pulse"/></svg>
+<div class="snacks" aria-live="polite"></div>
+</body>
+</html>

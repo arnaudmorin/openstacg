@@ -1,0 +1,93 @@
+export class ApiError extends Error {
+  constructor(message, status, requestId) {
+    super(message);
+    this.status = status;
+    this.requestId = requestId;
+  }
+}
+
+let inflight = 0;
+const busy = d => { inflight += d; document.body.classList.toggle('busy', inflight > 0); };
+
+async function req(method, url, body, quiet) {
+  const headers = { 'X-Openstacg': '1' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (!quiet) busy(1);
+  try {
+    const r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await r.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (r.status === 401 && !url.startsWith('/api/os/')) throw new ApiError('The session ended: open the link printed by openstacg web again.', 401);
+    if (!r.ok) throw new ApiError(data?.error?.message || r.statusText || 'Request failed', r.status, data?.error?.requestId);
+    return data;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError('openstacg is not reachable: is "openstacg web" still running?', 0);
+  } finally {
+    if (!quiet) busy(-1);
+  }
+}
+
+const qs = q => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q || {})) {
+    if (v == null) continue;
+    for (const x of [].concat(v)) p.append(k, x);
+  }
+  const s = p.toString();
+  return s ? '?' + s : '';
+};
+
+const osURL = (svc, path, q) => `/api/os/${svc}${path.startsWith('/') ? '' : '/'}${path}${qs(q)}`;
+
+export const os = {
+  get: (svc, path, q) => req('GET', osURL(svc, path, q)),
+  post: (svc, path, body) => req('POST', osURL(svc, path), body ?? {}),
+  put: (svc, path, body) => req('PUT', osURL(svc, path), body ?? {}),
+  patch: (svc, path, body) => req('PATCH', osURL(svc, path), body ?? {}),
+  del: (svc, path) => req('DELETE', osURL(svc, path)),
+};
+
+// The query of the next page link, wherever the service puts it.
+function nextQuery(data) {
+  let href = null;
+  for (const [k, v] of Object.entries(data || {})) {
+    if (k.endsWith('_links') && Array.isArray(v)) href = v.find(l => l.rel === 'next')?.href || href;
+  }
+  if (!href && Array.isArray(data?.links)) href = data.links.find(l => l.rel === 'next')?.href;
+  if (!href && data?.links?.next) href = data.links.next;
+  if (!href && typeof data?.next === 'string') href = data.next;
+  if (!href) return null;
+  return Object.fromEntries(new URL(href, 'http://x').searchParams);
+}
+
+export async function listAll(svc, path, key, q = {}) {
+  let out = [];
+  let query = q;
+  for (let page = 0; page < 50; page++) {
+    const data = await os.get(svc, path, query);
+    const items = data?.[key] || [];
+    out = out.concat(items);
+    const next = items.length ? nextQuery(data) : null;
+    if (!next) break;
+    query = { ...q, ...next };
+  }
+  return out;
+}
+
+export const whoami = () => req('GET', '/api/whoami');
+export const spec = () => req('GET', '/api/spec');
+export const activity = () => req('GET', '/api/activity', undefined, true);
+
+export async function run(argv, files) {
+  const res = await req('POST', '/api/run', { argv, files });
+  if (res.code !== 0) {
+    const lines = (res.stderr || 'Command failed').split('\n').filter(Boolean);
+    const msg = (lines.find(l => l.startsWith('Error:')) || lines.pop()).replace(/^Error:\s*/, '');
+    const e = new ApiError(msg, 0, (res.stderr.match(/Request-ID: ([\w-]+)/) || [])[1]);
+    e.result = res;
+    throw e;
+  }
+  return res;
+}

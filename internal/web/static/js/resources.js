@@ -1,0 +1,274 @@
+import { listAll, os } from './api.js';
+import { define, peek } from './store.js';
+import { h, status, tone, bytes, ago, short, pretty, copyable } from './dom.js';
+
+export const me = { projectId: '', services: [] };
+
+const nameCell = (name, id) => h('div', { class: 'name-cell' },
+  h('span', null, name ? copyable(name) : h('span', { class: 'faint' }, short(id) || '—')), id && copyable(id, id, 'sub'));
+
+export function nameOf(key, id) {
+  if (!id) return '';
+  const o = (peek(key) || []).find(x => R[key].id(x) === id);
+  return o ? (R[key].name(o) || short(id)) : short(id);
+}
+
+const gib = n => n == null ? '' : `${n} GiB`;
+const yes = v => v ? 'Yes' : 'No';
+
+function serverAddrs(o) {
+  const out = [];
+  for (const addrs of Object.values(o.addresses || {})) {
+    for (const a of addrs) out[a['OS-EXT-IPS:type'] === 'floating' ? 'unshift' : 'push'](a.addr);
+  }
+  return out;
+}
+
+function deviceName(p) {
+  if (!p.device_id) return '';
+  if (p.device_owner?.startsWith('compute:')) return nameOf('servers', p.device_id);
+  if (p.device_owner?.startsWith('network:router')) return nameOf('routers', p.device_id);
+  return short(p.device_id);
+}
+
+const busyStatus = o => tone(o.status) === 'busy';
+
+export const R = {
+  servers: {
+    title: 'Servers', one: 'server', svc: 'compute', noun: 'server', path: '/servers', list: '/servers/detail', key: 'servers', item: 'server',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status, o['OS-EXT-STS:task_state']), s: o => o.status },
+      { t: 'Addresses', v: o => serverAddrs(o).join(', '), s: o => serverAddrs(o)[0] },
+      { t: 'Image', v: o => o.image?.id ? nameOf('images', o.image.id) : h('span', { class: 'faint' }, 'Volume'), s: o => nameOf('images', o.image?.id) },
+      { t: 'Flavor', v: o => o.flavor?.original_name || nameOf('flavors', o.flavor?.id), s: o => o.flavor?.original_name },
+      { t: 'Created', v: o => ago(o.created), s: o => o.created },
+    ],
+    transient: o => tone(o.status, o['OS-EXT-STS:task_state']) === 'busy',
+  },
+  flavors: {
+    title: 'Flavors', one: 'flavor', svc: 'compute', noun: 'flavor', path: '/flavors', list: '/flavors/detail', key: 'flavors', item: 'flavor',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'vCPUs', v: o => o.vcpus, s: o => o.vcpus, cls: 'num' },
+      { t: 'RAM', v: o => bytes(o.ram * 1048576), s: o => o.ram, cls: 'num' },
+      { t: 'Disk', v: o => gib(o.disk), s: o => o.disk, cls: 'num' },
+      { t: 'Ephemeral', v: o => o['OS-FLV-EXT-DATA:ephemeral'] ? gib(o['OS-FLV-EXT-DATA:ephemeral']) : '', s: o => o['OS-FLV-EXT-DATA:ephemeral'], cls: 'num' },
+      { t: 'Public', v: o => yes(o['os-flavor-access:is_public']), s: o => o['os-flavor-access:is_public'] },
+    ],
+    sort: (a, b) => a.vcpus - b.vcpus || a.ram - b.ram || a.disk - b.disk,
+  },
+  keypairs: {
+    title: 'Keypairs', one: 'keypair', svc: 'compute', noun: 'keypair', path: '/os-keypairs', key: 'keypairs', item: 'keypair',
+    unwrap: k => k.keypair, idKey: 'name',
+    cols: [
+      { t: 'Name', v: o => o.name, s: o => o.name },
+      { t: 'Type', v: o => o.type, s: o => o.type },
+      { t: 'Fingerprint', v: o => h('span', { class: 'mono' }, o.fingerprint), s: o => o.fingerprint },
+    ],
+  },
+  servergroups: {
+    title: 'Server groups', one: 'server group', svc: 'compute', noun: 'server group', path: '/os-server-groups', key: 'server_groups', item: 'server_group',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Policy', v: o => pretty(o.policy || o.policies?.[0] || ''), s: o => o.policy },
+      { t: 'Members', v: o => (o.members || []).length, s: o => (o.members || []).length, cls: 'num' },
+    ],
+  },
+  images: {
+    title: 'Images', one: 'image', svc: 'image', noun: 'image', path: '/images', key: 'images', query: { limit: 1000 },
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'OS', v: o => [o.os_distro, o.os_version].filter(Boolean).join(' '), s: o => o.os_distro },
+      { t: 'Size', v: o => bytes(o.size), s: o => o.size, cls: 'num' },
+      { t: 'Format', v: o => o.disk_format, s: o => o.disk_format },
+      { t: 'Visibility', v: o => pretty(o.visibility || ''), s: o => o.visibility },
+      { t: 'Created', v: o => ago(o.created_at), s: o => o.created_at },
+    ],
+    transient: busyStatus,
+  },
+  volumes: {
+    title: 'Volumes', one: 'volume', svc: 'volume', noun: 'volume', path: '/volumes', list: '/volumes/detail', key: 'volumes', item: 'volume',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Size', v: o => gib(o.size), s: o => o.size, cls: 'num' },
+      { t: 'Type', v: o => o.volume_type, s: o => o.volume_type },
+      { t: 'Bootable', v: o => yes(o.bootable === 'true' || o.bootable === true), s: o => o.bootable },
+      { t: 'Attached to', v: o => (o.attachments || []).map(a => nameOf('servers', a.server_id) + (a.device ? ' on ' + a.device : '')).join(', '), s: o => o.attachments?.[0]?.server_id },
+    ],
+    transient: busyStatus,
+  },
+  snapshots: {
+    title: 'Snapshots', one: 'snapshot', svc: 'volume', noun: 'volume snapshot', path: '/snapshots', list: '/snapshots/detail', key: 'snapshots', item: 'snapshot',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Size', v: o => gib(o.size), s: o => o.size, cls: 'num' },
+      { t: 'Volume', v: o => nameOf('volumes', o.volume_id), s: o => o.volume_id },
+      { t: 'Created', v: o => ago(o.created_at), s: o => o.created_at },
+    ],
+    transient: busyStatus,
+  },
+  networks: {
+    title: 'Networks', one: 'network', svc: 'network', noun: 'network', path: '/networks', key: 'networks', item: 'network',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Subnets', v: o => (o.subnets || []).map(id => (peek('subnets') || []).find(s => s.id === id)?.cidr || short(id)).join(', ') },
+      { t: 'External', v: o => yes(o['router:external']), s: o => o['router:external'] },
+      { t: 'Shared', v: o => yes(o.shared), s: o => o.shared },
+      { t: 'MTU', v: o => o.mtu, s: o => o.mtu, cls: 'num' },
+    ],
+  },
+  subnets: {
+    title: 'Subnets', one: 'subnet', svc: 'network', noun: 'subnet', path: '/subnets', key: 'subnets', item: 'subnet',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'CIDR', v: o => h('span', { class: 'mono' }, o.cidr), s: o => o.cidr },
+      { t: 'Network', v: o => nameOf('networks', o.network_id), s: o => nameOf('networks', o.network_id) },
+      { t: 'Gateway', v: o => o.gateway_ip, s: o => o.gateway_ip },
+      { t: 'DHCP', v: o => yes(o.enable_dhcp), s: o => o.enable_dhcp },
+    ],
+  },
+  routers: {
+    title: 'Routers', one: 'router', svc: 'network', noun: 'router', path: '/routers', key: 'routers', item: 'router',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'External network', v: o => nameOf('networks', o.external_gateway_info?.network_id), s: o => o.external_gateway_info?.network_id },
+      { t: 'External IP', v: o => (o.external_gateway_info?.external_fixed_ips || []).map(i => i.ip_address).join(', ') },
+    ],
+  },
+  ports: {
+    title: 'Ports', one: 'port', svc: 'network', noun: 'port', path: '/ports', key: 'ports', item: 'port',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Network', v: o => nameOf('networks', o.network_id), s: o => nameOf('networks', o.network_id) },
+      { t: 'Fixed IPs', v: o => (o.fixed_ips || []).map(i => i.ip_address).join(', '), s: o => o.fixed_ips?.[0]?.ip_address },
+      { t: 'MAC', v: o => o.mac_address, s: o => o.mac_address },
+      { t: 'Owner', v: o => o.device_owner, s: o => o.device_owner },
+      { t: 'Device', v: deviceName, s: deviceName },
+    ],
+    search: o => [o.network_id, ...(o.fixed_ips || []).flatMap(i => [i.subnet_id, nameOf('subnets', i.subnet_id), i.ip_address]), o.device_id],
+  },
+  secgroups: {
+    title: 'Security groups', one: 'security group', svc: 'network', noun: 'security group', path: '/security-groups', key: 'security_groups', item: 'security_group',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Description', v: o => o.description, s: o => o.description },
+      { t: 'Rules', v: o => (o.security_group_rules || []).length, s: o => (o.security_group_rules || []).length, cls: 'num' },
+    ],
+  },
+  fips: {
+    title: 'Floating IPs', one: 'floating IP', svc: 'network', noun: 'floating ip', path: '/floatingips', key: 'floatingips', item: 'floatingip',
+    nameKey: 'floating_ip_address',
+    cols: [
+      { t: 'Address', v: o => nameCell(o.floating_ip_address, o.id), s: o => o.floating_ip_address },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Fixed IP', v: o => o.fixed_ip_address, s: o => o.fixed_ip_address },
+      { t: 'Attached to', v: o => o.port_details?.device_id ? nameOf('servers', o.port_details.device_id) : '', s: o => o.port_details?.device_id },
+      { t: 'Network', v: o => nameOf('networks', o.floating_network_id), s: o => o.floating_network_id },
+    ],
+  },
+  lbs: {
+    title: 'Load balancers', one: 'load balancer', svc: 'load-balancer', noun: 'loadbalancer', path: '/lbaas/loadbalancers', key: 'loadbalancers', item: 'loadbalancer',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Provisioning', v: o => status(o.provisioning_status), s: o => o.provisioning_status },
+      { t: 'Operating', v: o => status(o.operating_status), s: o => o.operating_status },
+      { t: 'VIP', v: o => o.vip_address, s: o => o.vip_address },
+    ],
+    transient: o => tone(o.provisioning_status) === 'busy',
+  },
+  zones: {
+    title: 'Zones', one: 'zone', svc: 'dns', noun: 'zone', path: '/zones', key: 'zones',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status, o.action !== 'NONE' && o.status === 'PENDING' ? o.action : null), s: o => o.status },
+      { t: 'Email', v: o => o.email, s: o => o.email },
+      { t: 'TTL', v: o => o.ttl, s: o => o.ttl, cls: 'num' },
+      { t: 'Serial', v: o => o.serial, s: o => o.serial, cls: 'num' },
+    ],
+    transient: o => o.status === 'PENDING',
+  },
+  projects: {
+    title: 'Projects', one: 'project', svc: 'identity', noun: 'project', path: '/projects', key: 'projects', item: 'project',
+    fallback: '/auth/projects',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Enabled', v: o => yes(o.enabled), s: o => o.enabled },
+      { t: 'Description', v: o => o.description, s: o => o.description },
+    ],
+  },
+  users: {
+    title: 'Users', one: 'user', svc: 'identity', noun: 'user', path: '/users', key: 'users', item: 'user',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Enabled', v: o => yes(o.enabled), s: o => o.enabled },
+      { t: 'Email', v: o => o.email, s: o => o.email },
+    ],
+  },
+};
+
+for (const [key, r] of Object.entries(R)) {
+  r.key_ = key;
+  r.id ||= o => o[r.idKey || 'id'];
+  r.name ||= o => o[r.nameKey || 'name'];
+  r.itemPath = id => `${r.path}/${encodeURIComponent(id)}`;
+  define(key, {
+    transient: r.transient,
+    fetch: async () => {
+      let items;
+      try {
+        items = await listAll(r.svc, r.list || r.path, r.key, r.query);
+      } catch (e) {
+        if (!(r.fallback && e.status === 403)) throw e;
+        items = await listAll(r.svc, r.fallback, r.key);
+      }
+      if (r.unwrap) items = items.map(r.unwrap);
+      return r.sort ? items.sort(r.sort) : items;
+    },
+  });
+}
+
+export async function getOne(r, id) {
+  const d = await os.get(r.svc, r.itemPath(id));
+  return r.item ? d[r.item] : d;
+}
+
+define('azs', {
+  fetch: async () => ((await os.get('compute', '/os-availability-zone')).availabilityZoneInfo || [])
+    .filter(z => z.zoneState?.available).map(z => z.zoneName),
+});
+
+const absolute = async svc => (await os.get(svc, '/limits'))?.limits?.absolute || {};
+define('limits.compute', { fetch: () => absolute('compute') });
+define('limits.volume', { fetch: () => absolute('volume') });
+define('quota.network', { fetch: async () => (await os.get('network', `/quotas/${me.projectId}/details.json`)).quota || {} });
+
+// Names when unique, IDs otherwise: command lines stay readable.
+export function options(key, only) {
+  const r = R[key];
+  const all = peek(key) || [];
+  const count = {};
+  for (const o of all) count[r.name(o)] = (count[r.name(o)] || 0) + 1;
+  const items = only ? all.filter(only) : all;
+  return items.map(o => {
+    const n = r.name(o), id = r.id(o);
+    return { value: n && count[n] === 1 ? n : id, label: n || short(id), sub: id !== n ? id : '', meta: o.status ? pretty(o.status) : '' };
+  });
+}
+
+export function keysForCommand(name) {
+  const hit = [];
+  for (const [k, r] of Object.entries(R)) if (name === r.noun || name.startsWith(r.noun + ' ')) hit.push(k);
+  if (name.startsWith('server ')) hit.push('volumes', 'fips', 'ports');
+  if (name.startsWith('router ')) hit.push('ports');
+  if (name.startsWith('floating ip')) hit.push('servers');
+  if (/^(volume|server) /.test(name)) hit.push('limits.volume', 'limits.compute');
+  if (name.startsWith('subnet ')) hit.push('networks');
+  return [...new Set(hit)];
+}

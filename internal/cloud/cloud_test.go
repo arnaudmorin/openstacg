@@ -352,3 +352,54 @@ func TestDebugHidesAuthHeaders(t *testing.T) {
 		t.Fatalf("leaked: %s", out)
 	}
 }
+
+func TestConcurrentReauth(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	var auths int32
+	srv := fakeCloud(t, &auths)
+	defer srv.Close()
+	srv.Config.Handler.(*http.ServeMux).HandleFunc("GET /compute/v2.1/x", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Auth-Token") != "tok" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Write([]byte(`{}`))
+	})
+	cfg := &Config{AuthType: "password", Interface: "public", RegionName: "R1", Verify: true,
+		Auth:      map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "project_name": "demo", "password": "p"},
+		Endpoints: map[string]string{}}
+	s, err := NewSession(cfg, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Authenticate(); err != nil {
+		t.Fatal(err)
+	}
+	s.token, s.cached = "revoked", true
+	ep, err := s.Endpoint("compute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 20)
+	for range 20 {
+		go func() {
+			_, err := s.Do(Req{Method: "GET", URL: ep + "/x"})
+			errs <- err
+		}()
+	}
+	for range 20 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if auths != 2 {
+		t.Fatalf("%d auths, want 2", auths)
+	}
+	s.expires = time.Now().Add(time.Minute)
+	if err := s.Refresh(); err != nil || auths != 3 || time.Until(s.TokenExpires()) < 30*time.Minute {
+		t.Fatalf("refresh: err=%v auths=%d expires=%v", err, auths, s.TokenExpires())
+	}
+	if err := s.Refresh(); err != nil || auths != 3 {
+		t.Fatalf("second refresh: err=%v auths=%d", err, auths)
+	}
+}

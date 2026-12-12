@@ -104,6 +104,17 @@ talk to the user on stderr (or `/dev/tty`):
 `expires_at` is optional; it shortens the token's lifetime when the headers expire first. The token
 and the headers are cached in the keyring, like any token.
 
+## Web UI
+
+`openstacg web` (or `openstacg --web`) authenticates, then serves a web UI on a random port of
+127.0.0.1 and opens it in the browser (`--no-browser` only prints the URL, `--port` picks the
+port). The URL carries a random token, traded for a cookie on the first visit; the keystone token
+never leaves openstacg. The UI lists and manages the main resources (servers, images, volumes,
+networks, load balancers, DNS...) and runs any other command from a form built from its flags
+(Ctrl+K). Lists, flavors, images and networks are loaded in the background, so forms open filled
+in, and resources in a transient state are refreshed until they settle. Each form shows the
+equivalent command line, and the Activity panel lists what ran. Stop it with Ctrl+C.
+
 ## Shell completion
 
 `openstacg complete <shell>` prints the completion script for bash, zsh or fish. It completes
@@ -136,7 +147,7 @@ Federation (identity providers, mappings, protocols, service providers, SAML), O
 tokens, EC2 credentials, ironic chassis and agent APIs (lookup, heartbeat), `baremetal create` from a
 file, config drives built from a directory, manila's deprecated `os-share-manage` and `access_list`
 APIs, registered limits, glance metadefs, object store,
-`project cleanup`, `module list`, the interactive mode, `--extra-property`, image signing,
+`project cleanup`, `module list`, the interactive mode (see the web UI), `--extra-property`, image signing,
 deprecated or removed APIs (nova-network proxies, `compute agent *`, `compute host *`, `hypervisor
 stats show`, PKI tokens...), deprecated aliases and flags.
 Auth types: password, token, v3applicationcredential, v3totp, admin_token and none (no OIDC/SAML).
@@ -148,3 +159,4 @@ Auth types: password, token, v3applicationcredential, v3totp, admin_token and no
 - `internal/cli`: command registry, flag parsing, help, completion, lookups (`Find`, `FindID`,
   `ProjectID`...), output rendering.
 - `internal/svc/<service>`: the commands, one `cli.Register` per family.
+- `internal/web`: the `web` command, its HTTP API and the embedded page (`static/`, plain JS).

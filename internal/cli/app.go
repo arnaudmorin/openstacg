@@ -82,6 +82,11 @@ func (a *App) run(argv []string) int {
 			fmt.Fprintln(a.Stdout, "openstacg", Version)
 			return 0
 		}
+		if argv[i] == "--web" {
+			argv = append([]string{}, argv...)
+			argv[i] = "web"
+			break
+		}
 		f, ok := lookup(globalFlags, strings.SplitN(argv[i], "=", 2)[0])
 		lead = append(lead, argv[i])
 		i++
