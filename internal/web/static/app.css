@@ -367,6 +367,8 @@ select.input option { background: var(--blue-deep); color: var(--ink); }
 .kv > div { padding: 10px 0; border-bottom: 1px solid var(--rule); min-width: 0; overflow-wrap: anywhere; }
 .kv > .k { color: var(--ink-2); font-size: 12px; font-weight: 500; letter-spacing: .5px; padding-right: 16px; line-height: 20px; }
 .kv pre { margin: 0; font: 12px/18px var(--mono); white-space: pre-wrap; }
+.fault { border-left: 3px solid var(--accent); padding-left: 16px; margin-bottom: 20px; }
+.fault .label-m { color: var(--accent); }
 .copy { cursor: copy; border-radius: var(--r-xs); }
 .copy:hover { background: var(--hover); }
 .section { margin: 28px 0 12px; display: flex; align-items: center; gap: 12px; }

@@ -1,8 +1,9 @@
 import { listAll, os } from './api.js';
-import { define, peek } from './store.js';
+import { define, peek, refresh } from './store.js';
 import { h, status, tone, bytes, ago, short, pretty, copyable } from './dom.js';
 
 export const me = { projectId: '', services: [] };
+export const scope = { all: sessionStorage.getItem('all-projects') === '1' };
 
 const nameCell = (name, id) => h('div', { class: 'name-cell' },
   h('span', null, name ? copyable(name) : h('span', { class: 'faint' }, short(id) || '—')), id && copyable(id, id, 'sub'));
@@ -36,6 +37,7 @@ const busyStatus = o => tone(o.status) === 'busy';
 export const R = {
   servers: {
     title: 'Servers', one: 'server', svc: 'compute', noun: 'server', path: '/servers', list: '/servers/detail', key: 'servers', item: 'server',
+    all: { all_tenants: 'true' }, proj: o => o.tenant_id,
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
       { t: 'Status', v: o => status(o.status, o['OS-EXT-STS:task_state']), s: o => o.status },
@@ -69,6 +71,7 @@ export const R = {
   },
   servergroups: {
     title: 'Server groups', one: 'server group', svc: 'compute', noun: 'server group', path: '/os-server-groups', key: 'server_groups', item: 'server_group',
+    all: { all_projects: 'true' }, proj: o => o.project_id,
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
       { t: 'Policy', v: o => pretty(o.policy || o.policies?.[0] || ''), s: o => o.policy },
@@ -77,6 +80,7 @@ export const R = {
   },
   images: {
     title: 'Images', one: 'image', svc: 'image', noun: 'image', path: '/images', key: 'images', query: { limit: 1000 },
+    all: { visibility: 'all' }, proj: o => o.owner,
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
       { t: 'Status', v: o => status(o.status), s: o => o.status },
@@ -90,6 +94,7 @@ export const R = {
   },
   volumes: {
     title: 'Volumes', one: 'volume', svc: 'volume', noun: 'volume', path: '/volumes', list: '/volumes/detail', key: 'volumes', item: 'volume',
+    all: { all_tenants: 'true' }, proj: o => o['os-vol-tenant-attr:tenant_id'],
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
       { t: 'Status', v: o => status(o.status), s: o => o.status },
@@ -102,6 +107,7 @@ export const R = {
   },
   snapshots: {
     title: 'Snapshots', one: 'snapshot', svc: 'volume', noun: 'volume snapshot', path: '/snapshots', list: '/snapshots/detail', key: 'snapshots', item: 'snapshot',
+    all: { all_tenants: 'true' }, proj: o => o['os-extended-snapshot-attributes:project_id'],
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
       { t: 'Status', v: o => status(o.status), s: o => o.status },
@@ -223,7 +229,7 @@ for (const [key, r] of Object.entries(R)) {
     fetch: async () => {
       let items;
       try {
-        items = await listAll(r.svc, r.list || r.path, r.key, r.query);
+        items = await listAll(r.svc, r.list || r.path, r.key, scope.all && r.all ? { ...r.query, ...r.all } : r.query);
       } catch (e) {
         if (!(r.fallback && e.status === 403)) throw e;
         items = await listAll(r.svc, r.fallback, r.key);
@@ -232,6 +238,12 @@ for (const [key, r] of Object.entries(R)) {
       return r.sort ? items.sort(r.sort) : items;
     },
   });
+}
+
+export function setAll(on) {
+  scope.all = on;
+  sessionStorage.setItem('all-projects', on ? '1' : '');
+  return refresh(...Object.keys(R).filter(k => R[k].all && me.services.includes(R[k].svc)));
 }
 
 export async function getOne(r, id) {

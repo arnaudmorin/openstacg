@@ -1,6 +1,6 @@
 import { run } from '../api.js';
-import { h, clear, btn, iconBtn, icon, empty, sheet, kv, confirm, snack, errSnack, copy, copyable, cell, popup, short } from '../dom.js';
-import { R, me, getOne, keysForCommand } from '../resources.js';
+import { h, clear, toggle, btn, iconBtn, icon, empty, sheet, kv, confirm, snack, errSnack, copy, copyable, cell, popup, short } from '../dom.js';
+import { R, me, scope, setAll, nameOf, getOne, keysForCommand } from '../resources.js';
 import { watch, state, peek, refresh, patch } from '../store.js';
 import { getSpec, openForm } from './commands.js';
 import { launch } from './launch.js';
@@ -65,23 +65,49 @@ export function list(main, key, tabs, openId) {
   } });
   const filterInput = h('input', { type: 'search', placeholder: `Filter ${r.title.toLowerCase()}`, 'aria-label': 'Filter', oninput: () => { filter = filterInput.value.toLowerCase(); draw(); } });
   const selbar = h('div', { class: 'selbar', hidden: true });
+  const projCol = { t: 'Project', v: o => nameOf('projects', r.proj(o)), s: o => nameOf('projects', r.proj(o)) };
+  const colsNow = () => scope.all && r.all ? [...r.cols, projCol] : r.cols;
+  let cols = colsNow();
+  const unsubs = [];
+  let projects = false;
+  const needProjects = () => {
+    if (projects || !scope.all || !r.all || !me.services.includes('identity')) return;
+    projects = true;
+    unsubs.push(watch('projects', () => state(key).data && draw()));
+  };
+  const setScope = async on => {
+    const p = setAll(on);
+    cols = colsNow();
+    sort = null;
+    head();
+    draw();
+    needProjects();
+    await p;
+    if (on && state(key).error) {
+      errSnack(state(key).error);
+      allProj.querySelector('input').checked = false;
+      setScope(false);
+    }
+  };
+  const allProj = toggle('All projects', scope.all, setScope);
 
   clear(main,
     visibleTabs.length > 1 && h('nav', { class: 'tabs', 'aria-label': 'Resources' }, visibleTabs.map(t => h('a', { href: '#/' + t, 'aria-current': t === key ? 'page' : null }, R[t].title))),
     h('div', { class: 'toolbar' },
       h('label', { class: 'filter' }, icon('search'), filterInput), count, h('div', { class: 'grow' }),
+      r.all && allProj,
       iconBtn('refresh', 'Refresh', () => refresh(key))),
     body,
     btn(key === 'servers' ? 'Launch server' : `Create ${r.one}`, () => create(key), { kind: 'filled fab', ico: 'plus' }),
     selbar);
 
-  const text = o => [...r.cols.map(c => c.s ? c.s(o) : ''), ...(r.search?.(o) || []), r.id(o)].filter(x => x != null).join(' ').toLowerCase();
+  const text = o => [...cols.map(c => c.s ? c.s(o) : ''), ...(r.search?.(o) || []), r.proj?.(o), r.id(o)].filter(x => x != null).join(' ').toLowerCase();
 
   function rowsNow() {
     let rows = state(key).data || [];
     if (filter) rows = rows.filter(o => text(o).includes(filter));
     if (sort) {
-      const s = r.cols[sort.i].s;
+      const s = cols[sort.i].s;
       rows = [...rows].sort((a, b) => {
         const x = s(a), y = s(b);
         const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), undefined, { numeric: true });
@@ -94,7 +120,7 @@ export function list(main, key, tabs, openId) {
   function head() {
     clear(thead, h('tr', null,
       h('th', { class: 'check' }, allBox),
-      r.cols.map((c, i) => h('th', {
+      cols.map((c, i) => h('th', {
         class: (c.s ? 'sortable ' : '') + (c.cls || ''), 'aria-sort': sort?.i === i ? (sort.dir > 0 ? 'ascending' : 'descending') : null,
         onclick: c.s && (() => { sort = sort?.i === i ? (sort.dir > 0 ? { i, dir: -1 } : null) : { i, dir: 1 }; head(); draw(); }),
       }, c.t, h('span', { class: 'arrow' }, sort?.i === i ? (sort.dir > 0 ? '↑' : '↓') : ''))),
@@ -120,7 +146,7 @@ export function list(main, key, tabs, openId) {
     }
     if (st.data === undefined) {
       clear(body, h('table', { class: 'data skeleton' }, thead, h('tbody', null,
-        Array.from({ length: 6 }, () => h('tr', null, h('td', { class: 'check' }), r.cols.map(() => h('td', null, h('span'))), h('td'))))));
+        Array.from({ length: 6 }, () => h('tr', null, h('td', { class: 'check' }), cols.map(() => h('td', null, h('span'))), h('td'))))));
       return;
     }
     const all = st.data;
@@ -144,11 +170,11 @@ export function list(main, key, tabs, openId) {
           onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); },
         },
         h('td', { class: 'check' }, cb),
-        r.cols.map(c => h('td', { class: c.cls || '' }, cell(c.v(o), c.t))),
+        cols.map(c => h('td', { class: c.cls || '' }, cell(c.v(o), c.t))),
         h('td', { class: 'acts' }, iconBtn('more', 'Actions', e => { e.stopPropagation(); rowMenu(o, e.currentTarget); }, true)));
       }));
       if (!body.querySelector('table:not(.skeleton)')) clear(body, h('table', { class: 'data' }, thead, tbody));
-      if (!rows.length) clear(tbody, h('tr', null, h('td', { colspan: r.cols.length + 2, class: 'faint' }, 'Nothing matches the filter')));
+      if (!rows.length) clear(tbody, h('tr', null, h('td', { colspan: cols.length + 2, class: 'faint' }, 'Nothing matches the filter')));
     }
     allBox.checked = rows.length > 0 && rows.every(o => selected.has(r.id(o)));
     allBox.indeterminate = !allBox.checked && rows.some(o => selected.has(r.id(o)));
@@ -162,7 +188,8 @@ export function list(main, key, tabs, openId) {
   }
 
   head();
-  const unsubs = [watch(key, draw)];
+  unsubs.push(watch(key, draw));
+  needProjects();
   // Name lookups in columns come from other lists.
   for (const k of ['images', 'flavors', 'servers', 'networks', 'subnets', 'routers', 'volumes']) {
     if (k !== key && R[k] && me.services.includes(R[k].svc)) unsubs.push(watch(k, () => state(key).data && draw()));
@@ -178,6 +205,18 @@ export function list(main, key, tabs, openId) {
   return cleanup;
 }
 
+const FAULT = /(^|[_:])(fault|error|last_error|status_reason)$/;
+
+function faults(obj) {
+  return Object.keys(obj).filter(k => FAULT.test(k) && obj[k] != null && obj[k] !== '').sort().map(k => {
+    const v = obj[k];
+    const flat = typeof v === 'object' && !Array.isArray(v);
+    const rows = flat ? Object.fromEntries(Object.entries(v).map(([f, x]) => [f, typeof x === 'string' && x.includes('\n') ? h('pre', null, x) : x])) : { [k]: v };
+    return h('div', { class: 'fault' }, flat && h('div', { class: 'label-m' }, k),
+      kv(rows, flat ? { order: ['message', ...Object.keys(rows).filter(f => f !== 'message').sort()] } : undefined));
+  });
+}
+
 export function openDetail(key, id) {
   const r = R[key];
   const fromList = () => (peek(key) || []).find(o => r.id(o) === id);
@@ -191,15 +230,17 @@ export function openDetail(key, id) {
   s.title(titleOf(obj));
   s.sub([`${r.one} · `, copyable(id, id, 'mono')]);
   const actions = h('div', { class: 'actions' });
+  const fault = h('div');
   const extra = h('div');
   const fields = h('div');
   const rich = key === 'servers' || !!extras[key];
-  clear(s.body, actions, extra, h('details', { class: 'more', open: !rich }, h('summary', null, icon('chevron'), 'All fields'), fields));
+  clear(s.body, actions, fault, extra, h('details', { class: 'more', open: !rich }, h('summary', null, icon('chevron'), 'All fields'), fields));
   let ext = null;
 
   const draw = () => {
     if (closed || !obj) return;
     s.title(titleOf(obj));
+    clear(fault, faults(obj));
     clear(fields, kv(obj));
     ext?.update?.(obj);
   };
