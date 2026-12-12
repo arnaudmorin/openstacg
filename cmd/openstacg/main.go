@@ -5,6 +5,7 @@ import (
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/all"
+	_ "github.com/arnaudmorin/openstacg/internal/web"
 )
 
 var version = "dev"

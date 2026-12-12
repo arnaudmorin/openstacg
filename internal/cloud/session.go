@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,9 @@ type Session struct {
 	authURL   string
 	endpoints map[string]string
 	versions  map[string]string
+
+	mu     sync.RWMutex // token state, maps and Timing: the web UI shares a session
+	authMu sync.Mutex
 }
 
 type Timing struct {
@@ -151,17 +155,51 @@ func (r *Resp) JSON() (map[string]any, error) {
 }
 
 func (s *Session) Do(rq Req) (*Resp, error) {
+	s.mu.RLock()
+	used, cached := s.token, s.cached
+	s.mu.RUnlock()
 	r, err := s.do(rq)
-	if IsStatus(err, 401) && s.cached && !rq.NoAuth {
+	if IsStatus(err, 401) && cached && !rq.NoAuth {
 		if _, replayable := rq.Body.(io.Reader); !replayable {
-			s.dropCache()
-			if err := s.authenticate(false); err != nil {
+			if err := s.reauth(used); err != nil {
 				return nil, err
 			}
 			return s.do(rq)
 		}
 	}
 	return r, err
+}
+
+// reauth authenticates again unless another request already replaced the
+// rejected token.
+func (s *Session) reauth(rejected string) error {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if s.Token() != rejected {
+		return nil
+	}
+	s.removeCache()
+	return s.authenticate(false)
+}
+
+// Refresh authenticates again when the token expires within 5 minutes.
+func (s *Session) Refresh() error {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	exp := s.TokenExpires()
+	if exp.IsZero() || time.Until(exp) > 5*time.Minute {
+		return nil
+	}
+	return s.authenticate(false)
+}
+
+const maxTiming = 500
+
+// Timings returns a copy of the recorded API calls.
+func (s *Session) Timings() []Timing {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Timing(nil), s.Timing...)
 }
 
 func (s *Session) do(rq Req) (*Resp, error) {
@@ -204,8 +242,8 @@ func (s *Session) do(rq Req) (*Resp, error) {
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	if !rq.NoAuth && s.token != "" {
-		req.Header.Set("X-Auth-Token", s.token)
+	if tok := s.Token(); !rq.NoAuth && tok != "" {
+		req.Header.Set("X-Auth-Token", tok)
 	}
 	for k, v := range rq.Headers {
 		if v == "" {
@@ -220,7 +258,12 @@ func (s *Session) do(rq Req) (*Resp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach %s: %v", req.URL.Host, err)
 	}
+	s.mu.Lock()
 	s.Timing = append(s.Timing, Timing{Method: rq.Method, URL: u, Status: resp.StatusCode, Dur: time.Since(start)})
+	if len(s.Timing) > maxTiming {
+		s.Timing = s.Timing[len(s.Timing)-maxTiming:]
+	}
+	s.mu.Unlock()
 	r := &Resp{Status: resp.StatusCode, Header: resp.Header, HTTP: resp}
 	ok := resp.StatusCode < 300
 	if len(rq.OK) > 0 {
