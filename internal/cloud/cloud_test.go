@@ -3,6 +3,8 @@ package cloud
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -242,5 +244,111 @@ func TestManilaVersionCached(t *testing.T) {
 	}
 	if discoveries != 1 {
 		t.Fatalf("%d version discoveries", discoveries)
+	}
+}
+
+func TestAuthPlugin(t *testing.T) {
+	for _, keyring := range []bool{true, false} {
+		t.Run(fmt.Sprint("keyring=", keyring), func(t *testing.T) { testAuthPlugin(t, keyring) })
+	}
+}
+
+// fakePlugin installs openstacg-auth-<name> printing out; it records its runs and input.
+func fakePlugin(t *testing.T, name, out string) string {
+	dir := t.TempDir()
+	plugin := filepath.Join(dir, "openstacg-auth-"+name)
+	os.WriteFile(plugin, []byte("#!/bin/sh\ncat > \"$0.in\"\necho run >> \"$0.runs\"\necho '"+out+"'\n"), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return plugin
+}
+
+func testAuthPlugin(t *testing.T, keyring bool) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	keys := map[string][]byte{}
+	saveKey = func(k string, v []byte, _ time.Duration) error {
+		if !keyring {
+			return errors.New("no keyring")
+		}
+		keys[k] = v
+		return nil
+	}
+	loadKey = func(k string) ([]byte, error) { return keys[k], nil }
+	defer func() { saveKey, loadKey = keyringSave, keyringLoad }()
+	var gotTok, gotBearer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTok, gotBearer = r.Header.Get("X-Auth-Token"), r.Header.Get("Authorization")
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	exp := time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339)
+	plugin := fakePlugin(t, "test-sso", `{"token":"ptok","headers":{"Authorization":"Bearer at"},"expires_at":"`+exp+
+		`","body":{"token":{"expires_at":"2999-01-01T00:00:00Z","project":{"id":"p1"}}}}`)
+	open := func(authType string) (*Session, error) {
+		cfg := &Config{AuthType: authType, Verify: true, Endpoints: map[string]string{},
+			Auth: map[string]string{"auth_url": srv.URL, "sso_url": "https://sso", "client_secret": "cs"}}
+		s, err := NewSession(cfg, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, s.Authenticate()
+	}
+	if _, err := open("test-sso"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := open("test-sso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.FromCache() || s.ProjectID() != "p1" || s.TokenExpires().Format(time.RFC3339) != exp {
+		t.Fatalf("cached=%v project=%q expires=%v", s.FromCache(), s.ProjectID(), s.TokenExpires())
+	}
+	if _, err := s.Do(Req{Method: "GET", URL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if gotTok != "ptok" || gotBearer != "Bearer at" {
+		t.Fatalf("headers %q %q", gotTok, gotBearer)
+	}
+	runs, _ := os.ReadFile(plugin + ".runs")
+	in, _ := os.ReadFile(plugin + ".in")
+	if strings.Count(string(runs), "run") != 1 || !strings.Contains(string(in), `"sso_url":"https://sso"`) {
+		t.Fatalf("runs %q input %s", runs, in)
+	}
+	files, _ := filepath.Glob(filepath.Join(cacheDir(), "*.json"))
+	data, _ := os.ReadFile(files[0])
+	if strings.Contains(string(data), "Bearer") == keyring {
+		t.Fatalf("keyring=%v, cache file: %s", keyring, data)
+	}
+	if strings.Contains(s.cacheName(), "cs") || s.cacheName() != (&Session{Cfg: &Config{AuthType: "test-sso",
+		Auth: map[string]string{"auth_url": srv.URL, "sso_url": "https://sso", "client_secret": "other"}}}).cacheName() {
+		t.Fatal("client_secret is part of the cache name")
+	}
+
+	fakePlugin(t, "no-headers", `{"token":"t2","expires_at":"`+exp+`","body":{"expires_at":"2999-01-01T00:00:00Z"}}`)
+	open("no-headers")
+	if s, _ := open("no-headers"); !s.FromCache() || s.TokenExpires().Format(time.RFC3339) != exp {
+		t.Fatalf("cached=%v expires=%v", s.FromCache(), s.TokenExpires())
+	}
+
+	if _, err := open("missing"); err == nil || !strings.Contains(err.Error(), "openstacg-auth-missing program in PATH") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := open("x/../../tmp/foo"); err == nil || strings.Contains(err.Error(), "PATH") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDebugHidesAuthHeaders(t *testing.T) {
+	s := &Session{Cfg: &Config{Verify: true}, Debug: true, authHeaders: map[string]string{"X-Sso-Token": "s3cr3t"}}
+	req, _ := http.NewRequest("GET", "http://x", nil)
+	req.Header.Set("X-Sso-Token", "s3cr3t")
+	r, w, _ := os.Pipe()
+	stderr := os.Stderr
+	os.Stderr = w
+	s.debugReq(req, nil)
+	os.Stderr = stderr
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if strings.Contains(string(out), "s3cr3t") {
+		t.Fatalf("leaked: %s", out)
 	}
 }

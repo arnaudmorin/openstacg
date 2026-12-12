@@ -34,6 +34,12 @@ var AuthKeys = []string{
 	"passcode",
 }
 
+var nonAuthEnv = map[string]bool{
+	"cloud": true, "auth_type": true, "region_name": true, "interface": true, "endpoint_type": true,
+	"cacert": true, "cert": true, "key": true, "insecure": true, "default_domain": true,
+	"client_config_file": true, "client_secure_file": true, "tenant_name": true, "tenant_id": true,
+}
+
 func configDirs() []string {
 	var dirs []string
 	if wd, err := os.Getwd(); err == nil {
@@ -225,6 +231,14 @@ func Load(opts map[string]string) (*Config, error) {
 			c.AuthType = "token"
 		default:
 			c.AuthType = "password"
+		}
+	}
+	if cloudName == "" && !builtinAuth(c.AuthType) {
+		// Plugins may have their own options: pass them the other OS_* variables.
+		for k, v := range env {
+			if c.Auth[k] == "" && !nonAuthEnv[k] && !strings.HasSuffix(k, "_api_version") && !strings.HasSuffix(k, "_endpoint_override") {
+				c.Auth[k] = v
+			}
 		}
 	}
 	c.DefaultDom = get("default_domain")

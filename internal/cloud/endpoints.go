@@ -123,9 +123,7 @@ func (s *Session) Endpoint(svc string) (string, error) {
 	u = strings.TrimRight(u, "/")
 	switch svc {
 	case "identity":
-		if !strings.HasSuffix(u, "/v3") {
-			u = strings.TrimSuffix(u, "/v2.0") + "/v3"
-		}
+		u = v3URL(u)
 	case "compute":
 		if !reCompute.MatchString(u) {
 			u += "/v2.1"

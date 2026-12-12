@@ -78,6 +78,32 @@ abbreviated (`openstacg ser li`).
   noVNC screen as text. Both also take a console URL. "Ctrl+[ d" disconnects. Ported from
   [osconsole](https://github.com/arnaudmorin/osconsole).
 
+## Auth plugins
+
+An auth type that openstacg does not know (`--os-auth-type foo`, `auth_type: foo`) is delegated to
+an `openstacg-auth-foo` program found in `PATH` (the type may only hold letters, digits, `-` and
+`_`). `auth_url` is required. The program gets the configuration as JSON on stdin:
+
+```json
+{"auth_type": "foo", "auth": {"auth_url": "...", "project_name": "...", "...": "..."},
+ "region_name": "RegionOne", "interface": "public", "verify": true}
+```
+
+`region_name`, `interface`, `cacert`, `cert` and `key` are only there when set. `auth` holds every
+key of the cloud's `auth` section or, when no cloud is used, the auth `OS_*` variables plus any
+other `OS_*` variable (lower-cased, without `OS_`), except the settings above and the
+`*_api_version` and `*_endpoint_override` ones. The program prints a scoped token on stdout, and can
+talk to the user on stderr (or `/dev/tty`):
+
+```json
+{"token": "<X-Subject-Token>", "body": {"token": {"...": "the /v3/auth/tokens response"}},
+ "headers": {"Authorization": "Bearer ..."}, "expires_at": "2026-01-01T00:00:00Z"}
+```
+
+`headers` are sent with every request, next to `X-Auth-Token`, and hidden by `--debug`.
+`expires_at` is optional; it shortens the token's lifetime when the headers expire first. The token
+and the headers are cached in the keyring, like any token.
+
 ## Shell completion
 
 `openstacg complete <shell>` prints the completion script for bash, zsh or fish. It completes

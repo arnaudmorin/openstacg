@@ -45,6 +45,9 @@ func (s *Session) authenticate(useCache bool) error {
 	if a["auth_url"] == "" {
 		return fmt.Errorf("missing auth URL (set OS_AUTH_URL, --os-auth-url or use --os-cloud)")
 	}
+	if !builtinAuth(s.Cfg.AuthType) {
+		return s.authPlugin()
+	}
 	base, err := s.identityBase(a["auth_url"])
 	if err != nil {
 		return err
@@ -78,8 +81,6 @@ func (s *Session) authenticate(useCache bool) error {
 		u := s.userIdentity()
 		u["passcode"] = a["passcode"]
 		identity = map[string]any{"methods": []string{"totp"}, "totp": map[string]any{"user": u}}
-	default:
-		return fmt.Errorf("auth type %q is not supported", s.Cfg.AuthType)
 	}
 	auth := map[string]any{"identity": identity}
 	if sc := s.scope(); sc != nil && s.Cfg.AuthType != "v3applicationcredential" {
@@ -102,6 +103,14 @@ func (s *Session) authenticate(useCache bool) error {
 	return nil
 }
 
+func builtinAuth(t string) bool {
+	switch t {
+	case "none", "noauth", "admin_token", "token_endpoint", "password", "v3password", "token", "v3token", "v3applicationcredential", "v3totp":
+		return true
+	}
+	return false
+}
+
 func (s *Session) setToken(tok string, body any) {
 	s.token = tok
 	s.tok, _ = body.(map[string]any)
@@ -111,11 +120,8 @@ func (s *Session) setToken(tok string, body any) {
 
 func (s *Session) identityBase(authURL string) (string, error) {
 	u := strings.TrimRight(authURL, "/")
-	if strings.HasSuffix(u, "/v3") {
-		return u, nil
-	}
-	if b, ok := strings.CutSuffix(u, "/v2.0"); ok {
-		return b + "/v3", nil
+	if strings.HasSuffix(u, "/v3") || strings.HasSuffix(u, "/v2.0") {
+		return v3URL(u), nil
 	}
 	r, err := s.do(Req{Method: "GET", URL: u + "/", NoAuth: true, OK: []int{200, 300}})
 	if err == nil {
@@ -227,8 +233,8 @@ func dig(m map[string]any, keys ...string) any {
 	return cur
 }
 
-// cacheEntry is the file part of the cache. The token itself is in the kernel
-// keyring, or here when there is no usable one.
+// cacheEntry is the file part of the cache. The token and the plugin headers
+// are in the kernel keyring, or here when there is no usable one.
 type cacheEntry struct {
 	Token   string         `json:"token,omitempty"`
 	Check   string         `json:"check"`
@@ -236,10 +242,12 @@ type cacheEntry struct {
 	Body    map[string]any `json:"body"`
 	// Versions are the maximum microversions of the services without "latest".
 	Versions map[string]string `json:"versions,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Expires  time.Time         `json:"expires,omitzero"`
 }
 
-// saveKey stores a token in the keyring; tests replace it.
-var saveKey = keyringSave
+// saveKey and loadKey use the keyring; tests replace them.
+var saveKey, loadKey = keyringSave, keyringLoad
 
 func cacheDir() string {
 	if d := os.Getenv("XDG_CACHE_HOME"); d != "" {
@@ -254,7 +262,7 @@ func cacheDir() string {
 func (s *Session) cacheName() string {
 	keys := make([]string, 0, len(s.Cfg.Auth))
 	for k := range s.Cfg.Auth {
-		if k != "passcode" && k != "password" && k != "application_credential_secret" {
+		if !secretKey(k) {
 			keys = append(keys, k)
 		}
 	}
@@ -265,6 +273,22 @@ func (s *Session) cacheName() string {
 		fmt.Fprintf(h, "%s=%s\x00", k, s.Cfg.Auth[k])
 	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// secretKey tells the auth keys kept out of the cache name.
+func secretKey(k string) bool {
+	switch k {
+	case "passcode", "password", "application_credential_secret":
+		return true
+	case "token":
+		return false
+	}
+	for _, w := range []string{"secret", "password", "passcode", "token", "_key"} {
+		if strings.Contains(k, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func cacheFile(name string) string { return filepath.Join(cacheDir(), name+".json") }
@@ -289,11 +313,15 @@ func (s *Session) loadCache() bool {
 		return false
 	}
 	if e.Token == "" {
-		tok, err := keyringLoad(keyName(name))
-		if err != nil || len(tok) == 0 {
+		val, err := loadKey(keyName(name))
+		if err != nil || len(val) == 0 {
 			return false
 		}
-		e.Token = string(tok)
+		tok, hdrs, _ := strings.Cut(string(val), "\n")
+		e.Token = tok
+		if hdrs != "" && json.Unmarshal([]byte(hdrs), &e.Headers) != nil {
+			return false
+		}
 	}
 	// Without a secret it would be prompted for: the token spares that.
 	given := s.Cfg.Auth["password"] != "" || s.Cfg.Auth["application_credential_secret"] != ""
@@ -301,12 +329,16 @@ func (s *Session) loadCache() bool {
 		return false
 	}
 	s.setToken(e.Token, e.Body)
+	if !e.Expires.IsZero() {
+		s.expires = e.Expires
+	}
 	if time.Until(s.expires) < 2*time.Minute {
 		s.token, s.tok, s.catalog = "", nil, nil
 		return false
 	}
 	s.authURL = e.AuthURL
 	s.versions = e.Versions
+	s.authHeaders = e.Headers
 	s.cached = true
 	return true
 }
@@ -316,9 +348,14 @@ func (s *Session) saveCache() {
 		return
 	}
 	name := s.cacheName()
-	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok, Versions: s.versions}
-	if saveKey(keyName(name), []byte(s.token), time.Until(s.expires)) != nil {
-		e.Token = s.token
+	e := cacheEntry{Check: s.secretCheck(s.token), AuthURL: s.authURL, Body: s.tok, Versions: s.versions, Expires: s.expires}
+	val := s.token
+	if len(s.authHeaders) > 0 {
+		h, _ := json.Marshal(s.authHeaders)
+		val += "\n" + string(h)
+	}
+	if saveKey(keyName(name), []byte(val), time.Until(s.expires)) != nil {
+		e.Token, e.Headers = s.token, s.authHeaders
 	}
 	data, err := json.Marshal(e)
 	if err != nil {

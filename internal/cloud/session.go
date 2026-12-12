@@ -31,6 +31,8 @@ type Session struct {
 	authURL   string
 	endpoints map[string]string
 	versions  map[string]string
+	// authHeaders are sent with the token, as an auth plugin asks.
+	authHeaders map[string]string
 }
 
 type Timing struct {
@@ -206,6 +208,9 @@ func (s *Session) do(rq Req) (*Resp, error) {
 	}
 	if !rq.NoAuth && s.token != "" {
 		req.Header.Set("X-Auth-Token", s.token)
+		for k, v := range s.authHeaders {
+			req.Header.Set(k, v)
+		}
 	}
 	for k, v := range rq.Headers {
 		if v == "" {
@@ -301,7 +306,7 @@ func (s *Session) debugReq(req *http.Request, body []byte) {
 	parts = append(parts, "-X", req.Method, "'"+req.URL.String()+"'")
 	for _, k := range sortedHeaderKeys(req.Header) {
 		v := req.Header.Get(k)
-		if strings.EqualFold(k, "X-Auth-Token") {
+		if strings.EqualFold(k, "X-Auth-Token") || s.isAuthHeader(k) {
 			v = "***"
 		}
 		parts = append(parts, fmt.Sprintf("-H '%s: %s'", k, v))
@@ -310,6 +315,15 @@ func (s *Session) debugReq(req *http.Request, body []byte) {
 		parts = append(parts, "-d '"+secretRe.ReplaceAllString(string(body), `$1"***"`)+"'")
 	}
 	fmt.Fprintln(os.Stderr, "REQ: "+strings.Join(parts, " "))
+}
+
+func (s *Session) isAuthHeader(k string) bool {
+	for h := range s.authHeaders {
+		if strings.EqualFold(h, k) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Session) debugResp(resp *http.Response, body []byte) {
