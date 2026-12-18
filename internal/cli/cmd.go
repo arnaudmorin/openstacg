@@ -407,11 +407,7 @@ func matching(prefix []string) []string {
 		}
 		ok := true
 		for k := range prefix {
-			if k == len(prefix)-1 {
-				ok = ok && strings.HasPrefix(parts[k], prefix[k])
-			} else {
-				ok = ok && parts[k] == prefix[k]
-			}
+			ok = ok && strings.HasPrefix(parts[k], prefix[k])
 		}
 		if ok {
 			out = append(out, name)
