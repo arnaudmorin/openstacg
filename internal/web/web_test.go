@@ -35,6 +35,8 @@ func setup(t *testing.T) (*Server, *fake) {
 			w.Write([]byte(`{"flavors": [{"id": "f1", "name": "small", "vcpus": 1, "ram": 512, "disk": 1}]}`))
 		case "POST /v2.1/os-keypairs":
 			w.Write([]byte(`{"keypair": {"name": "k", "type": "ssh", "fingerprint": "fp"}}`))
+		case "POST /v2/workflows":
+			w.Write([]byte(`{"workflows": [{"id": "w1", "name": "hello"}]}`))
 		default:
 			w.WriteHeader(404)
 			w.Write([]byte(`{"itemNotFound": {"message": "nothing here", "code": 404}}`))
@@ -119,6 +121,10 @@ func TestRun(t *testing.T) {
 	w = do(s, "POST", "/api/run", `{"argv": ["keypair", "create", "k"], "files": {"public-key": "ssh-ed25519 AAAA me"}}`, authed(s))
 	if !strings.Contains(w.Body.String(), `"code":0`) || !strings.Contains(f.bodies["POST /v2.1/os-keypairs"], "ssh-ed25519 AAAA me") {
 		t.Fatalf("keypair create: %s / %q", w.Body, f.bodies["POST /v2.1/os-keypairs"])
+	}
+	w = do(s, "POST", "/api/run", `{"argv": ["workflow", "create", "<file>", "--public"], "files": {"<file>": "version: '2.0'"}}`, authed(s))
+	if !strings.Contains(w.Body.String(), `"code":0`) || !strings.Contains(f.bodies["POST /v2/workflows"], "version: '2.0'") {
+		t.Fatalf("workflow create: %s / %v", w.Body, f.bodies)
 	}
 	w = do(s, "POST", "/api/run", `{"argv": ["console", "connect", "x"]}`, authed(s))
 	if !strings.Contains(w.Body.String(), `"code":2`) {

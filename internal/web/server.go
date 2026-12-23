@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,6 +170,7 @@ func (s *Server) spec(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, cli.Spec())
 }
 
+// Files are keyed by the argument they replace in Argv, or by flag name.
 type runReq struct {
 	Argv  []string          `json:"argv"`
 	Files map[string]string `json:"files"`
@@ -181,7 +183,7 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	argv := append([]string{}, rq.Argv...)
-	for flag, content := range rq.Files {
+	for key, content := range rq.Files {
 		f, err := os.CreateTemp("", "openstacg-web-*")
 		if err != nil {
 			writeErr(w, 500, err.Error(), "")
@@ -193,7 +195,11 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error(), "")
 			return
 		}
-		argv = append(argv, "--"+strings.TrimLeft(flag, "-"), f.Name())
+		if i := slices.Index(argv, key); i >= 0 {
+			argv[i] = f.Name()
+		} else {
+			argv = append(argv, "--"+strings.TrimLeft(key, "-"), f.Name())
+		}
 	}
 	start := time.Now()
 	out, errOut, code := s.r.Exec(argv)

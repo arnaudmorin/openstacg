@@ -6,6 +6,7 @@ import { getSpec, openForm } from './commands.js';
 import { launch } from './launch.js';
 import { serverDetail } from './server.js';
 import { extras } from './extras.js';
+import { workflowForm, runForm } from './workflow.js';
 
 export function menu(anchor, items) {
   let p;
@@ -29,6 +30,8 @@ export const argvOf = noun => noun.split(' ');
 export function create(key) {
   const r = R[key];
   if (key === 'servers') return launch();
+  if (key === 'workflows') return workflowForm();
+  if (key === 'executions') return runForm();
   openForm(`${r.noun} create`);
 }
 
@@ -98,7 +101,7 @@ export function list(main, key, tabs, openId) {
       r.all && allProj,
       iconBtn('refresh', 'Refresh', () => refresh(key))),
     body,
-    btn(key === 'servers' ? 'Launch server' : `Create ${r.one}`, () => create(key), { kind: 'filled fab', ico: 'plus' }),
+    btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled fab', ico: 'plus' }),
     selbar);
 
   const text = o => [...cols.map(c => c.s ? c.s(o) : ''), ...(r.search?.(o) || []), r.proj?.(o), r.id(o)].filter(x => x != null).join(' ').toLowerCase();
@@ -152,11 +155,12 @@ export function list(main, key, tabs, openId) {
     const all = st.data;
     const rows = rowsNow();
     selected = new Set([...selected].filter(id => all.some(o => r.id(o) === id)));
-    count.textContent = filter ? `${rows.length} of ${all.length}` : `${all.length} ${all.length === 1 ? r.one : r.title.toLowerCase()}`;
+    const latest = r.latest && all.length >= r.latest ? 'latest ' : '';
+    count.textContent = latest + (filter ? `${rows.length} of ${all.length}` : `${all.length} ${all.length === 1 ? r.one : r.title.toLowerCase()}`);
     if (!all.length) {
       if (body.firstChild?.dataset?.none) return;
       const none = empty(`No ${r.title.toLowerCase()} yet`, null,
-        btn(key === 'servers' ? 'Launch server' : `Create ${r.one}`, () => create(key), { kind: 'filled', ico: 'plus' }));
+        btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled', ico: 'plus' }));
       none.dataset.none = '1';
       clear(body, none);
     } else {
@@ -224,7 +228,7 @@ export function openDetail(key, id) {
   let closed = false;
   const s = sheet({
     title: obj ? (r.name(obj) || short(id)) : short(id), sub: `${r.one} · ${id}`, full: true,
-    onclose: () => { closed = true; unsub(); ext?.close?.(); if (location.hash.startsWith(`#/${key}/`)) history.replaceState(null, '', `#/${key}`); },
+    onclose: () => { closed = true; unsub(); ext?.close?.(); if (location.hash === `#/${key}/${encodeURIComponent(id)}`) history.replaceState(null, '', `#/${key}`); },
   });
   const titleOf = o => o && r.name(o) ? copyable(r.name(o)) : short(id);
   s.title(titleOf(obj));
@@ -241,13 +245,17 @@ export function openDetail(key, id) {
     if (closed || !obj) return;
     s.title(titleOf(obj));
     clear(fault, faults(obj));
-    clear(fields, kv(obj));
+    clear(fields, kv(obj, { order: Object.keys(obj).filter(k => !r.hide?.includes(k)).sort() }));
     ext?.update?.(obj);
+  };
+  const reload = async () => {
+    const full = await getOne(r, id);
+    if (full) { obj = { ...obj, ...full }; draw(); }
   };
   const genericActions = async () => {
     const spec = await getSpec().catch(() => []);
     const set = spec.find(c => c.name === `${r.noun} set`);
-    const verbs = spec.filter(c => c.name.startsWith(r.noun + ' ') && c.args[0] && !/ (list|create|delete|set|show)$/.test(c.name) &&
+    const verbs = spec.filter(c => c.name.startsWith(r.noun + ' ') && c.args[0] && c.args[0].name !== 'definition' && !/ (list|create|delete|set|show)$/.test(c.name) &&
       c.name.split(' ').length === r.noun.split(' ').length + 1);
     return [
       set && { label: 'Edit', ico: 'edit', run: () => openForm(set.name, { [set.args[0].name]: id }) },
@@ -258,14 +266,13 @@ export function openDetail(key, id) {
 
   (async () => {
     if (key === 'servers') ext = serverDetail(id, () => obj, extra, actions);
-    else if (extras[key]) ext = extras[key](id, () => obj, extra);
+    else if (extras[key]) ext = extras[key](id, () => obj, extra, reload);
     const generic = await genericActions();
-    if (key !== 'servers') clear(actions, generic.map(a => btn(a.label, a.run, { ico: a.ico })));
+    if (key !== 'servers') clear(actions, ext?.actions, generic.map(a => btn(a.label, a.run, { ico: a.ico })));
     else actions.append(h('div', { class: 'grow' }), ...generic.map(a => iconBtn(a.ico, a.label, a.run)));
     draw();
     try {
-      const full = await getOne(r, id);
-      if (full) { obj = { ...obj, ...full }; draw(); }
+      await reload();
     } catch (e) {
       if (!obj) clear(fields, empty(`Cannot show this ${r.one}`, e.message));
     }

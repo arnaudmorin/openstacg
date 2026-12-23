@@ -62,10 +62,10 @@ function nextQuery(data) {
   return Object.fromEntries(new URL(href, 'http://x').searchParams);
 }
 
-export async function listAll(svc, path, key, q = {}) {
+export async function listAll(svc, path, key, q = {}, pages = 50) {
   let out = [];
   let query = q;
-  for (let page = 0; page < 50; page++) {
+  for (let page = 0; page < pages; page++) {
     const data = await os.get(svc, path, query);
     const items = data?.[key] || [];
     out = out.concat(items);

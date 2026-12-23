@@ -34,9 +34,18 @@ function deviceName(p) {
 
 const busyStatus = o => tone(o.status) === 'busy';
 
+export const isLive = state => /^(RUNNING|RUNNING_DELAYED|DELAYED|WAITING|IDLE)$/.test(state);
+export function wfState(state) {
+  const el = status(state);
+  if (isLive(state)) el.className = 'st busy';
+  return el;
+}
+// Mistral dates are UTC without saying so.
+export const utc = s => s && s.replace(' ', 'T').replace(/Z?$/, 'Z');
+
 export const R = {
   servers: {
-    title: 'Servers', one: 'server', svc: 'compute', noun: 'server', path: '/servers', list: '/servers/detail', key: 'servers', item: 'server',
+    title: 'Servers', one: 'server', create: 'Launch server', svc: 'compute', noun: 'server', path: '/servers', list: '/servers/detail', key: 'servers', item: 'server',
     all: { all_tenants: 'true' }, proj: o => o.tenant_id,
     cols: [
       { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
@@ -200,6 +209,35 @@ export const R = {
     ],
     transient: o => o.status === 'PENDING',
   },
+  workflows: {
+    title: 'Workflows', one: 'workflow', svc: 'workflow', noun: 'workflow', path: '/workflows', key: 'workflows',
+    query: { fields: 'id,name,namespace,project_id,tags,input,scope,created_at,updated_at' },
+    all: { all_projects: 'true' }, proj: o => o.project_id, hide: ['definition'],
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Namespace', v: o => o.namespace, s: o => o.namespace },
+      { t: 'Input', v: o => o.input, s: o => o.input },
+      { t: 'Scope', v: o => pretty(o.scope || ''), s: o => o.scope },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
+  },
+  executions: {
+    title: 'Executions', one: 'execution', create: 'Run workflow', svc: 'workflow', noun: 'workflow execution', path: '/executions', key: 'executions',
+    query: {
+      fields: 'id,workflow_id,workflow_name,workflow_namespace,project_id,description,task_execution_id,root_execution_id,state,state_info,created_at,updated_at',
+      sort_keys: 'created_at', sort_dirs: 'desc',
+    },
+    all: { all_projects: 'true' }, proj: o => o.project_id,
+    latest: 100, nameKey: 'workflow_name', hide: ['input', 'output'],
+    cols: [
+      { t: 'Workflow', v: o => nameCell(o.workflow_name, o.id), s: o => o.workflow_name },
+      { t: 'State', v: o => wfState(o.state), s: o => o.state },
+      { t: 'Description', v: o => o.description, s: o => o.description },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+      { t: 'Updated', v: o => ago(utc(o.updated_at)), s: o => o.updated_at },
+    ],
+    transient: o => isLive(o.state),
+  },
   projects: {
     title: 'Projects', one: 'project', svc: 'identity', noun: 'project', path: '/projects', key: 'projects', item: 'project',
     fallback: '/auth/projects',
@@ -229,7 +267,8 @@ for (const [key, r] of Object.entries(R)) {
     fetch: async () => {
       let items;
       try {
-        items = await listAll(r.svc, r.list || r.path, r.key, scope.all && r.all ? { ...r.query, ...r.all } : r.query);
+        const query = { ...r.query, ...(scope.all && r.all), ...(r.latest && { limit: r.latest }) };
+        items = await listAll(r.svc, r.list || r.path, r.key, query, r.latest && 1);
       } catch (e) {
         if (!(r.fallback && e.status === 403)) throw e;
         items = await listAll(r.svc, r.fallback, r.key);

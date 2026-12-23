@@ -16,6 +16,7 @@ const SECTIONS = [
   { id: 'network', label: 'Network', icon: 'network', svc: 'network', tabs: ['networks', 'subnets', 'routers', 'ports', 'secgroups', 'fips'] },
   { id: 'lb', label: 'Balancers', icon: 'balancer', svc: 'load-balancer', tabs: ['lbs'] },
   { id: 'dns', label: 'DNS', icon: 'dns', svc: 'dns', tabs: ['zones'] },
+  { id: 'workflow', label: 'Workflows', icon: 'workflow', svc: 'workflow', tabs: ['workflows', 'executions'] },
   { id: 'identity', label: 'Identity', icon: 'identity', svc: 'identity', tabs: ['projects', 'users'] },
   { id: 'commands', label: 'Commands', icon: 'terminal' },
 ];
