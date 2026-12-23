@@ -50,6 +50,7 @@ export function overview(main, sections) {
     const c = state('limits.compute').data || {};
     const v = state('limits.volume').data || {};
     const n = state('quota.network').data || {};
+    const f = state('limits.share').data || {};
     const nq = k => n[k] && meter(...nqArgs(k));
     const nqArgs = k => [{ floatingip: 'Floating IPs', network: 'Networks', router: 'Routers', port: 'Ports', security_group: 'Security groups' }[k], n[k].used, n[k].limit];
     const ms = [
@@ -59,20 +60,22 @@ export function overview(main, sections) {
       has('volume') && v.maxTotalVolumes != null && meter('Volumes', v.totalVolumesUsed, v.maxTotalVolumes),
       has('volume') && v.maxTotalVolumeGigabytes != null && meter('Storage', v.totalGigabytesUsed, v.maxTotalVolumeGigabytes, x => `${x} GiB`),
       has('volume') && v.maxTotalSnapshots != null && meter('Snapshots', v.totalSnapshotsUsed, v.maxTotalSnapshots),
+      has('shared-file-system') && f.maxTotalShares != null && meter('Shares', f.totalSharesUsed, f.maxTotalShares),
+      has('shared-file-system') && f.maxTotalShareGigabytes != null && meter('Share storage', f.totalShareGigabytesUsed, f.maxTotalShareGigabytes, x => `${x} GiB`),
       has('network') && nq('floatingip'), has('network') && nq('network'), has('network') && nq('router'),
       has('network') && nq('port'), has('network') && nq('security_group'),
     ].filter(Boolean);
-    const loading = ['limits.compute', 'limits.volume', 'quota.network'].some(k => state(k).p);
+    const loading = ['limits.compute', 'limits.volume', 'limits.share', 'quota.network'].some(k => state(k).p);
     clear(meters, ms.length ? ms : h('div', { class: 'faint' }, loading ? 'Loading quotas…' : 'No quota information'));
 
-    clear(tiles, sections.flatMap(s => s.tabs || []).filter(k => ['servers', 'volumes', 'images', 'networks', 'routers', 'fips', 'secgroups', 'keypairs', 'lbs', 'zones'].includes(k))
+    clear(tiles, sections.flatMap(s => s.tabs || []).filter(k => ['servers', 'volumes', 'images', 'networks', 'routers', 'fips', 'secgroups', 'keypairs', 'shares', 'lbs', 'zones'].includes(k))
       .map(k => {
         const d = state(k).data;
         return h('a', { class: 'tile', href: '#/' + k }, h('b', null, d ? d.length : '–'), h('span', { class: 'muted' }, R[k].title));
       }));
   };
-  const keys = ['limits.compute', 'limits.volume', 'quota.network', 'servers', 'volumes', 'images', 'networks', 'routers', 'fips', 'secgroups', 'keypairs', 'lbs', 'zones']
-    .filter(k => has(R[k]?.svc || { 'limits.compute': 'compute', 'limits.volume': 'volume', 'quota.network': 'network' }[k]));
+  const keys = ['limits.compute', 'limits.volume', 'limits.share', 'quota.network', 'servers', 'volumes', 'images', 'networks', 'routers', 'fips', 'secgroups', 'keypairs', 'shares', 'lbs', 'zones']
+    .filter(k => has(R[k]?.svc || { 'limits.compute': 'compute', 'limits.volume': 'volume', 'limits.share': 'shared-file-system', 'quota.network': 'network' }[k]));
   const unsubs = keys.map(k => watch(k, draw));
   draw();
   return () => unsubs.forEach(u => u());

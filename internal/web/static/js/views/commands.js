@@ -48,6 +48,11 @@ const COMMON = {
   'zone create': ['email', 'type', 'ttl', 'description'],
   'recordset create': ['type', 'record', 'ttl', 'description'],
   'server group create': ['policy'],
+  'share create': ['name', 'share-type', 'share-network', 'snapshot-id', 'description', 'public'],
+  'share access create': ['access-level'],
+  'share snapshot create': ['name', 'description'],
+  'share network create': ['name', 'neutron-net-id', 'neutron-subnet-id', 'description'],
+  'share network subnet create': ['neutron-net-id', 'neutron-subnet-id', 'availability-zone'],
   'project create': ['description', 'domain', 'parent', 'enable'],
   'user create': ['project', 'password', 'email', 'description', 'domain', 'enable'],
 };

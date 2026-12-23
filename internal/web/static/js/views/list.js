@@ -32,7 +32,7 @@ export function create(key) {
   if (key === 'servers') return launch();
   if (key === 'workflows') return workflowForm();
   if (key === 'executions') return runForm();
-  openForm(`${r.noun} create`);
+  openForm(`${r.noun} create`, r.preset);
 }
 
 export async function remove(key, items) {
@@ -195,7 +195,7 @@ export function list(main, key, tabs, openId) {
   unsubs.push(watch(key, draw));
   needProjects();
   // Name lookups in columns come from other lists.
-  for (const k of ['images', 'flavors', 'servers', 'networks', 'subnets', 'routers', 'volumes']) {
+  for (const k of ['images', 'flavors', 'servers', 'networks', 'subnets', 'routers', 'volumes', ...(r.names || [])]) {
     if (k !== key && R[k] && me.services.includes(R[k].svc)) unsubs.push(watch(k, () => state(key).data && draw()));
   }
 

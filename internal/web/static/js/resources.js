@@ -14,7 +14,7 @@ export function nameOf(key, id) {
   return o ? (R[key].name(o) || short(id)) : short(id);
 }
 
-const gib = n => n == null ? '' : `${n} GiB`;
+export const gib = n => n == null ? '' : `${n} GiB`;
 const yes = v => v ? 'Yes' : 'No';
 
 function serverAddrs(o) {
@@ -40,8 +40,8 @@ export function wfState(state) {
   if (isLive(state)) el.className = 'st busy';
   return el;
 }
-// Mistral dates are UTC without saying so.
-export const utc = s => s && s.replace(' ', 'T').replace(/Z?$/, 'Z');
+// Mistral and Manila dates are UTC without saying so.
+export const utc = s => s && s.replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, z => z || 'Z');
 
 export const R = {
   servers: {
@@ -125,6 +125,44 @@ export const R = {
       { t: 'Created', v: o => ago(o.created_at), s: o => o.created_at },
     ],
     transient: busyStatus,
+  },
+  shares: {
+    title: 'Shares', one: 'share', svc: 'shared-file-system', noun: 'share', path: '/shares', list: '/shares/detail', key: 'shares', item: 'share',
+    preset: { share_proto: 'NFS' }, names: ['sharenets'],
+    all: { all_tenants: 1 }, proj: o => o.project_id,
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Size', v: o => gib(o.size), s: o => o.size, cls: 'num' },
+      { t: 'Protocol', v: o => o.share_proto, s: o => o.share_proto },
+      { t: 'Type', v: o => o.share_type_name, s: o => o.share_type_name },
+      { t: 'Network', v: o => nameOf('sharenets', o.share_network_id), s: o => nameOf('sharenets', o.share_network_id) },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
+    transient: busyStatus,
+  },
+  ssnaps: {
+    title: 'Share snapshots', one: 'share snapshot', svc: 'shared-file-system', noun: 'share snapshot', path: '/snapshots', list: '/snapshots/detail', key: 'snapshots', item: 'snapshot',
+    names: ['shares'], all: { all_tenants: 1 }, proj: o => o.project_id,
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Size', v: o => gib(o.share_size), s: o => o.share_size, cls: 'num' },
+      { t: 'Share', v: o => nameOf('shares', o.share_id), s: o => nameOf('shares', o.share_id) },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
+    transient: busyStatus,
+  },
+  sharenets: {
+    title: 'Share networks', one: 'share network', svc: 'shared-file-system', noun: 'share network', path: '/share-networks', list: '/share-networks/detail', key: 'share_networks', item: 'share_network',
+    all: { all_tenants: 1 }, proj: o => o.project_id,
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Networks', v: o => (o.share_network_subnets || []).map(s => nameOf('networks', s.neutron_net_id)).filter(Boolean).join(', ') },
+      { t: 'Description', v: o => o.description, s: o => o.description },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
   },
   networks: {
     title: 'Networks', one: 'network', svc: 'network', noun: 'network', path: '/networks', key: 'networks', item: 'network',
@@ -298,6 +336,7 @@ define('azs', {
 const absolute = async svc => (await os.get(svc, '/limits'))?.limits?.absolute || {};
 define('limits.compute', { fetch: () => absolute('compute') });
 define('limits.volume', { fetch: () => absolute('volume') });
+define('limits.share', { fetch: () => absolute('shared-file-system') });
 define('quota.network', { fetch: async () => (await os.get('network', `/quotas/${me.projectId}/details.json`)).quota || {} });
 
 // Names when unique, IDs otherwise: command lines stay readable.
@@ -320,6 +359,7 @@ export function keysForCommand(name) {
   if (name.startsWith('router ')) hit.push('ports');
   if (name.startsWith('floating ip')) hit.push('servers');
   if (/^(volume|server) /.test(name)) hit.push('limits.volume', 'limits.compute');
+  if (name.startsWith('share ')) hit.push('ssnaps', 'limits.share');
   if (name.startsWith('subnet ')) hit.push('networks');
   return [...new Set(hit)];
 }

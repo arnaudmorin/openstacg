@@ -39,7 +39,7 @@ export function iconBtn(name, label, onclick, small) {
 
 const OK = /^(active|available|in-use|up|online|enabled|running|success|complete|power on|ok)$/i;
 const ERR = /error|fail|killed|degraded/i;
-const BUSY = /^(build|rebuild|resize|migrating|reboot|hard_reboot|password|rescue|creating|attaching|detaching|deleting|downloading|uploading|extending|queued|saving|importing|pending.*|backing-up|restoring.*|retyping|reserved|maintenance|reverting|uploading|awaiting.*)$/i;
+const BUSY = /^(build|rebuild|resize|migrating|reboot|hard_reboot|password|rescue|creating|attaching|detaching|deleting|downloading|uploading|extending|shrinking|queued.*|applying|denying|saving|importing|pending.*|backing-up|restoring.*|retyping|reserved|maintenance|reverting|uploading|awaiting.*)$/i;
 
 export function tone(status, task) {
   const s = String(status ?? '');
