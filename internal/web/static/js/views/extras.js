@@ -1,26 +1,10 @@
 import { run, os, listAll } from '../api.js';
-import { h, clear, btn, iconBtn, sheet, snack, errSnack, confirm, copy, status, short, cell, kv } from '../dom.js';
-import { nameOf, isLive, wfState, utc } from '../resources.js';
+import { h, clear, btn, iconBtn, sheet, snack, errSnack, copy, status, short, kv } from '../dom.js';
+import { nameOf, isLive, wfState } from '../resources.js';
 import { peek, refresh, watch } from '../store.js';
 import { openForm } from './commands.js';
+import { section, table, del, contents, when, faint, link, poller } from './parts.js';
 import { workflowForm, runForm, prettyJSON } from './workflow.js';
-
-const section = (title, ...tail) => h('div', { class: 'section' }, h('h3', { class: 'title-m' }, title), ...tail);
-const table = (rows, cols) => rows.length
-  ? h('table', { class: 'data' }, h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.cls || '' }, c.t)))),
-    h('tbody', null, rows.map(r => h('tr', null, cols.map(c => h('td', { class: c.cls || '' }, cell(c.v(r), c.t)))))))
-  : null;
-
-async function del(argv, what, keys) {
-  if (!await confirm({ title: `Delete ${what}?`, text: 'This cannot be undone.' })) return;
-  try { await run(argv); snack(`Deleted ${what}`); } catch (e) { errSnack(e); }
-  refresh(...keys);
-}
-
-const contents = () => h('div', { style: { display: 'contents' } });
-const when = s => s ? new Date(utc(s)).toLocaleString() : '';
-const faint = text => h('div', { class: 'faint' }, text);
-const link = (key, id, label) => h('a', { href: `#/${key}/${encodeURIComponent(id)}` }, label);
 
 const ports = r => {
   if (r.protocol == null) return 'Any';
@@ -82,27 +66,20 @@ export const extras = {
   },
 
   zones(id, get, el) {
-    const recs = h('div', { class: 'faint' }, 'Loading records…');
-    let timer = 0, closed = false;
-    clear(el, section('Records', btn('Add record', () => openForm('recordset create', { zone: id }), { kind: 'text', ico: 'plus' })), recs);
-    const load = async () => {
-      clearTimeout(timer);
-      try {
-        const list = await listAll('dns', `/zones/${id}/recordsets`, 'recordsets');
-        if (closed) return;
-        clear(recs, table(list, [
-          { t: 'Name', v: r => r.name },
-          { t: 'Type', v: r => r.type },
-          { t: 'Records', v: r => h('span', { class: 'mono' }, (r.records || []).join(', ')) },
-          { t: 'Status', v: r => status(r.status) },
-          { t: '', cls: 'acts', v: r => !['SOA', 'NS'].includes(r.type) && iconBtn('trash', 'Delete record', () =>
-            del(['recordset', 'delete', id, r.id], `${r.type} ${r.name}`, []).then(load), true) },
-        ]) || h('div', { class: 'faint' }, 'No record'));
-        if (list.some(r => r.status === 'PENDING')) timer = setTimeout(load, 3000);
-      } catch (e) { clear(recs, h('div', { class: 'faint' }, e.message)); }
-    };
-    load();
-    return { update: () => {}, close: () => { closed = true; clearTimeout(timer); } };
+    const recs = h('div', null, faint('Loading records…'));
+    clear(el, section('Records', btn('Add record', () => openForm('recordset create', { zone: id }, () => p.reload()), { kind: 'text', ico: 'plus' })), recs);
+    const p = poller(recs, () => listAll('dns', `/zones/${id}/recordsets`, 'recordsets'), list => {
+      clear(recs, table(list, [
+        { t: 'Name', v: r => r.name },
+        { t: 'Type', v: r => r.type },
+        { t: 'Records', v: r => h('span', { class: 'mono' }, (r.records || []).join(', ')) },
+        { t: 'Status', v: r => status(r.status) },
+        { t: '', cls: 'acts', v: r => !['SOA', 'NS'].includes(r.type) && iconBtn('trash', 'Delete record', () =>
+          del(['recordset', 'delete', id, r.id], `${r.type} ${r.name}`, []).then(p.reload), true) },
+      ]) || faint('No record'));
+      return list.some(r => r.status === 'PENDING') && 3000;
+    });
+    return { update: () => {}, close: p.close };
   },
 
   keypairs(id, get, el) {

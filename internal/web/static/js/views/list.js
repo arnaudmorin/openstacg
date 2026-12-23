@@ -225,10 +225,10 @@ export function openDetail(key, id) {
   const r = R[key];
   const fromList = () => (peek(key) || []).find(o => r.id(o) === id);
   let obj = fromList();
-  let closed = false;
+  let closed = false, timer = 0;
   const s = sheet({
     title: obj ? (r.name(obj) || short(id)) : short(id), sub: `${r.one} · ${id}`, full: true,
-    onclose: () => { closed = true; unsub(); ext?.close?.(); if (location.hash === `#/${key}/${encodeURIComponent(id)}`) history.replaceState(null, '', `#/${key}`); },
+    onclose: () => { closed = true; clearTimeout(timer); unsub(); ext?.close?.(); if (location.hash === `#/${key}/${encodeURIComponent(id)}`) history.replaceState(null, '', `#/${key}`); },
   });
   const titleOf = o => o && r.name(o) ? copyable(r.name(o)) : short(id);
   s.title(titleOf(obj));
@@ -250,12 +250,19 @@ export function openDetail(key, id) {
   };
   const reload = async () => {
     const full = await getOne(r, id);
-    if (full) { obj = { ...obj, ...full }; draw(); }
+    if (!full || closed) return;
+    obj = { ...obj, ...full };
+    draw();
+    // This answer may be older than the list, which stops polling once settled.
+    const listed = fromList();
+    clearTimeout(timer);
+    if (r.transient?.(obj) && !(listed && r.transient(listed))) timer = setTimeout(() => reload().catch(() => {}), 3000);
   };
   const genericActions = async () => {
     const spec = await getSpec().catch(() => []);
     const set = spec.find(c => c.name === `${r.noun} set`);
-    const verbs = spec.filter(c => c.name.startsWith(r.noun + ' ') && c.args[0] && c.args[0].name !== 'definition' && !/ (list|create|delete|set|show)$/.test(c.name) &&
+    const idArg = spec.find(c => c.name === `${r.noun} delete`)?.args[0].name;
+    const verbs = spec.filter(c => c.name.startsWith(r.noun + ' ') && [idArg, 'id'].includes(c.args[0]?.name) && !/ (list|create|delete|set|show)$/.test(c.name) &&
       c.name.split(' ').length === r.noun.split(' ').length + 1);
     return [
       set && { label: 'Edit', ico: 'edit', run: () => openForm(set.name, { [set.args[0].name]: id }) },

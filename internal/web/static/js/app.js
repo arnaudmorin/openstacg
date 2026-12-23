@@ -40,6 +40,7 @@ function route() {
   const [key = '', ...rest] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   const sec = sectionOf(key);
   document.querySelectorAll('.nav a').forEach(a => a.dataset.id === sec.id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('.nav a[aria-current=page]')?.scrollIntoView({ block: 'nearest' });
   clear($('.bar .title'), sec.label);
   document.title = `${sec.label} · openstacg`;
   line(true);
@@ -64,7 +65,8 @@ function line(animate) {
   const active = $('.nav a[aria-current=page] .pill');
   const W = $('.rail').getBoundingClientRect().width, vw = innerWidth, vh = innerHeight, Y = 64;
   svg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
-  const target = active ? active.getBoundingClientRect().top + 16 : null;
+  const r = active?.getBoundingClientRect(), n = $('.nav').getBoundingClientRect();
+  const target = r && r.top >= n.top - 1 && r.bottom <= n.bottom + 1 ? r.top + 16 : null;
   const d = c => c == null
     ? `M${vw} ${Y}H${W + 16}Q${W} ${Y} ${W} ${Y + 16}V${vh}`
     : `M${vw} ${Y}H${W + 16}Q${W} ${Y} ${W} ${Y + 16}V${c - 40}C${W} ${c - 24} ${W - 4} ${c - 16} ${W - 20} ${c - 16}H28A16 16 0 0 0 28 ${c + 16}H${W - 20}C${W - 4} ${c + 16} ${W} ${c + 24} ${W} ${c + 40}V${vh}`;
@@ -109,6 +111,7 @@ async function boot() {
   nav();
   addEventListener('hashchange', route);
   addEventListener('resize', () => line(false));
+  $('.nav').addEventListener('scroll', () => line(false));
   route();
   const pre = ['flavors', 'images', 'networks', 'subnets', 'keypairs', 'secgroups', 'servers', 'volumes', 'fips', 'routers', 'azs', 'limits.compute', 'limits.volume', 'quota.network'];
   for (const k of pre) {

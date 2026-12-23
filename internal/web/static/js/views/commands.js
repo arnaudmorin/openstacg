@@ -102,7 +102,7 @@ export function buildArgv(c, vals) {
   return pos.some(p => p.startsWith('-')) ? [...argv, ...flags, '--', ...pos] : [...argv, ...pos, ...flags];
 }
 
-export async function openForm(name, preset = {}) {
+export async function openForm(name, preset = {}, ondone) {
   let c;
   try {
     c = (await getSpec()).find(x => x.name === name);
@@ -191,6 +191,7 @@ export async function openForm(name, preset = {}) {
     try {
       const res = await run(buildArgv(c, vals));
       refresh(...keysForCommand(c.name));
+      ondone?.();
       if (c.out === 'none') {
         s.close();
         snack(res.stdout?.trim() || 'Done: ' + c.help.toLowerCase());

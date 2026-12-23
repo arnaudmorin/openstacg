@@ -70,15 +70,16 @@ a { color: inherit; }
 body.busy #line .pulse { opacity: 1; animation: run 1.6s linear infinite; }
 @keyframes run { to { stroke-dashoffset: -2000; } }
 
-.rail { display: flex; flex-direction: column; align-items: center; padding-top: 12px; position: relative; z-index: 6; }
+.rail { display: flex; flex-direction: column; align-items: center; height: 100vh; padding-top: 12px; position: relative; z-index: 6; }
 .brand { height: 40px; width: 56px; display: grid; place-items: center; margin-bottom: 64px; color: var(--ink); text-decoration: none; }
 .brand svg { width: 56px; height: 40px; overflow: visible; }
 .brand svg.logo image { opacity: 1; }
 .brand svg path { fill: none; stroke: var(--ink); stroke-width: var(--stroke); stroke-linecap: round; stroke-linejoin: round; }
-.nav { display: flex; flex-direction: column; gap: 12px; width: 100%; }
+.nav { display: flex; flex-direction: column; gap: 12px; width: 100%; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+@media (max-height: 960px) { .nav { gap: 2px; } }
 .nav a {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
-  text-decoration: none; color: var(--ink-2); padding: 0 4px; outline-offset: -2px; border-radius: var(--r-m);
+  text-decoration: none; color: var(--ink-2); padding: 0 4px; outline-offset: -2px; border-radius: var(--r-m); flex: none;
 }
 .nav a .pill { width: 56px; height: 32px; border-radius: var(--r-full); display: grid; place-items: center; position: relative; transition: background var(--short) var(--ease); }
 .nav a:hover .pill { background: var(--hover); }
