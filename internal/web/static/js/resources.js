@@ -235,6 +235,7 @@ export const R = {
       { t: 'VIP', v: o => o.vip_address, s: o => o.vip_address },
     ],
     transient: o => tone(o.provisioning_status) === 'busy',
+    del: { flags: ['--cascade'], text: 'Its listeners, pools and members are deleted too. This cannot be undone.' },
   },
   zones: {
     title: 'Zones', one: 'zone', svc: 'dns', noun: 'zone', path: '/zones', key: 'zones',

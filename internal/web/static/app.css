@@ -374,6 +374,11 @@ select.input option { background: var(--blue-deep); color: var(--ink); }
 .copy:hover { background: var(--hover); }
 .section { margin: 28px 0 12px; display: flex; align-items: center; gap: 12px; }
 .section h3 { margin: 0; flex: 1; }
+.group { margin-bottom: 16px; padding: 8px 16px; border: 1px solid var(--rule); border-radius: var(--r-l); }
+.group > .faint { padding: 8px 0; }
+.group table.data { table-layout: auto; }
+.group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 40px; }
+.group-head .grow { flex: 1; }
 pre.out { margin: 0; padding: 16px; border: 1px solid var(--rule); border-radius: var(--r-m); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; }
 pre.out.err { border-color: var(--accent); color: var(--accent); }
 

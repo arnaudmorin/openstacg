@@ -38,12 +38,12 @@ export function create(key) {
 export async function remove(key, items) {
   const r = R[key];
   const label = items.length === 1 ? `${r.one} ${r.name(items[0]) || short(r.id(items[0]))}` : `${items.length} ${r.title.toLowerCase()}`;
-  if (!await confirm({ title: `Delete ${label}?`, text: 'This cannot be undone.' })) return false;
+  if (!await confirm({ title: `Delete ${label}?`, text: r.del?.text || 'This cannot be undone.' })) return false;
   const ids = items.map(r.id);
   try {
-    await run([...argvOf(r.noun), 'delete', ...ids]);
+    await run([...argvOf(r.noun), 'delete', ...(r.del?.flags || []), ...ids]);
     snack(`Deleting ${label}`);
-    patch(key, list => r.transient ? list.map(o => ids.includes(r.id(o)) ? { ...o, status: 'deleting' } : o) : list.filter(o => !ids.includes(r.id(o))));
+    patch(key, list => r.transient ? list.map(o => ids.includes(r.id(o)) ? { ...o, [o.provisioning_status ? 'provisioning_status' : 'status']: 'deleting' } : o) : list.filter(o => !ids.includes(r.id(o))));
     return true;
   } catch (e) {
     errSnack(e);

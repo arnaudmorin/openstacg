@@ -4,6 +4,7 @@ import { nameOf, isLive, wfState } from '../resources.js';
 import { peek, refresh, watch } from '../store.js';
 import { openForm } from './commands.js';
 import { section, table, del, contents, when, faint, link, poller } from './parts.js';
+import { lbs } from './balancer.js';
 import { shares, ssnaps, sharenets } from './share.js';
 import { workflowForm, runForm, prettyJSON } from './workflow.js';
 
@@ -14,7 +15,7 @@ const ports = r => {
 };
 
 export const extras = {
-  shares, ssnaps, sharenets,
+  shares, ssnaps, sharenets, lbs,
 
   secgroups(id, get, el) {
     const rules = h('div');
