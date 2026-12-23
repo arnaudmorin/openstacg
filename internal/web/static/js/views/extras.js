@@ -7,6 +7,7 @@ import { section, table, del, contents, when, faint, link, poller } from './part
 import { lbs } from './balancer.js';
 import { volumes, backups } from './volume.js';
 import { secrets, containers } from './secret.js';
+import { bmnodes } from './baremetal.js';
 import { shares, ssnaps, sharenets } from './share.js';
 import { workflowForm, runForm, prettyJSON } from './workflow.js';
 
@@ -17,7 +18,7 @@ const ports = r => {
 };
 
 export const extras = {
-  shares, ssnaps, sharenets, lbs, volumes, backups, secrets, containers,
+  shares, ssnaps, sharenets, lbs, volumes, backups, secrets, containers, bmnodes,
 
   secgroups(id, get, el) {
     const rules = h('div');

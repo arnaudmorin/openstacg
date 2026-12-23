@@ -48,6 +48,8 @@ const COMMON = {
   'secret container create': ['name', 'type', 'secret'],
   'zone create': ['email', 'type', 'ttl', 'description'],
   'recordset create': ['type', 'record', 'ttl', 'description'],
+  'baremetal node create': ['driver', 'name', 'resource-class', 'driver-info', 'property'],
+  'baremetal node set': ['name', 'resource-class', 'driver-info', 'property'],
   'server group create': ['policy'],
   'share create': ['name', 'share-type', 'share-network', 'snapshot-id', 'description', 'public'],
   'share access create': ['access-level'],

@@ -35,6 +35,7 @@ function deviceName(p) {
 const refID = key => o => String(o[key] || '').split('/').pop();
 
 const busyStatus = o => tone(o.status) === 'busy';
+export const nodeBusy = o => !!o.target_power_state || tone(o.provision_state) === 'busy';
 
 export const isLive = state => /^(RUNNING|RUNNING_DELAYED|DELAYED|WAITING|IDLE)$/.test(state);
 export function wfState(state) {
@@ -322,6 +323,28 @@ export const R = {
       { t: 'Updated', v: o => ago(utc(o.updated_at)), s: o => o.updated_at },
     ],
     transient: o => isLive(o.state),
+  },
+  bmnodes: {
+    title: 'Bare metal nodes', one: 'node', svc: 'baremetal', noun: 'baremetal node', path: '/nodes', list: '/nodes/detail', key: 'nodes', idKey: 'uuid',
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.uuid), s: o => o.name },
+      { t: 'Power', v: o => status(o.power_state, o.target_power_state), s: o => o.power_state },
+      { t: 'Provisioning', v: o => status(o.provision_state), s: o => o.provision_state },
+      { t: 'Maintenance', v: o => yes(o.maintenance), s: o => o.maintenance },
+      { t: 'Resource class', v: o => o.resource_class, s: o => o.resource_class },
+      { t: 'Server', v: o => nameOf('servers', o.instance_uuid), s: o => nameOf('servers', o.instance_uuid) },
+    ],
+    transient: nodeBusy,
+  },
+  bmports: {
+    title: 'Bare metal ports', one: 'port', svc: 'baremetal', noun: 'baremetal port', path: '/ports', list: '/ports/detail', key: 'ports', idKey: 'uuid', nameKey: 'address',
+    names: ['bmnodes'],
+    cols: [
+      { t: 'Address', v: o => nameCell(o.address, o.uuid), s: o => o.address },
+      { t: 'Node', v: o => nameOf('bmnodes', o.node_uuid), s: o => nameOf('bmnodes', o.node_uuid) },
+      { t: 'PXE', v: o => yes(o.pxe_enabled), s: o => o.pxe_enabled },
+      { t: 'Physical network', v: o => o.physical_network, s: o => o.physical_network },
+    ],
   },
   projects: {
     title: 'Projects', one: 'project', svc: 'identity', noun: 'project', path: '/projects', key: 'projects', item: 'project',

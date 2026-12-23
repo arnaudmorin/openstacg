@@ -35,3 +35,8 @@ export function poller(box, fetch, draw) {
   reload();
   return { reload, close: () => { seq++; clearTimeout(timer); } };
 }
+
+export async function act(argv, msg, keys) {
+  try { await run(argv); snack(msg); } catch (e) { errSnack(e); }
+  return refresh(...keys);
+}

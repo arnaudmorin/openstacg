@@ -20,6 +20,7 @@ const SECTIONS = [
   { id: 'secrets', label: 'Secrets', icon: 'key', svc: 'key-manager', tabs: ['secrets', 'containers'] },
   { id: 'workflow', label: 'Workflows', icon: 'workflow', svc: 'workflow', tabs: ['workflows', 'executions'] },
   { id: 'identity', label: 'Identity', icon: 'identity', svc: 'identity', tabs: ['projects', 'users'] },
+  { id: 'admin', label: 'Admin', icon: 'shield', admin: true, tabs: ['bmnodes', 'bmports'] },
   { id: 'commands', label: 'Commands', icon: 'terminal' },
 ];
 
@@ -109,7 +110,9 @@ async function boot() {
   clear($('.who'),
     h('span', null, [who.userDescription || who.user, who.projectDescription || who.project].filter(Boolean).flatMap((x, i) => [i ? ' · ' : '', copyable(x)])),
     h('span', { class: 'faint' }, [who.cloud, who.region].filter(Boolean).join(' · ') || 'OpenStack'));
-  sections = SECTIONS.filter(s => !s.svc || me.services.includes(s.svc));
+  const usable = t => me.services.includes(R[t].svc);
+  sections = SECTIONS.filter(s => (!s.svc || me.services.includes(s.svc)) && (!s.admin || (me.roles?.includes('admin') && s.tabs.some(usable))))
+    .map(s => s.tabs ? { ...s, tabs: s.tabs.filter(usable) } : s);
   nav();
   addEventListener('hashchange', route);
   addEventListener('resize', () => line(false));
