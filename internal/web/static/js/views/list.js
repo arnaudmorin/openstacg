@@ -209,7 +209,7 @@ export function list(main, key, tabs, openId) {
   return cleanup;
 }
 
-const FAULT = /(^|[_:])(fault|error|last_error|status_reason)$/;
+const FAULT = /(^|[_:])(fault|error|last_error|status_reason|fail_reason)$/;
 
 function faults(obj) {
   return Object.keys(obj).filter(k => FAULT.test(k) && obj[k] != null && obj[k] !== '').sort().map(k => {

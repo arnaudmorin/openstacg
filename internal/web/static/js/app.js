@@ -12,7 +12,7 @@ const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: 'overview' },
   { id: 'compute', label: 'Compute', icon: 'compute', svc: 'compute', tabs: ['servers', 'flavors', 'keypairs', 'servergroups'] },
   { id: 'images', label: 'Images', icon: 'image', svc: 'image', tabs: ['images'] },
-  { id: 'volumes', label: 'Volumes', icon: 'volume', svc: 'volume', tabs: ['volumes', 'snapshots'] },
+  { id: 'volumes', label: 'Volumes', icon: 'volume', svc: 'volume', tabs: ['volumes', 'snapshots', 'backups', 'voltypes'] },
   { id: 'shares', label: 'Shares', icon: 'share', svc: 'shared-file-system', tabs: ['shares', 'ssnaps', 'sharenets'] },
   { id: 'network', label: 'Network', icon: 'network', svc: 'network', tabs: ['networks', 'subnets', 'routers', 'ports', 'secgroups', 'fips'] },
   { id: 'lb', label: 'Balancers', icon: 'balancer', svc: 'load-balancer', tabs: ['lbs'] },

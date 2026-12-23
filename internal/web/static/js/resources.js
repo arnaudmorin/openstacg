@@ -126,6 +126,28 @@ export const R = {
     ],
     transient: busyStatus,
   },
+  backups: {
+    title: 'Backups', one: 'backup', svc: 'volume', noun: 'volume backup', path: '/backups', list: '/backups/detail', key: 'backups', item: 'backup',
+    all: { all_tenants: 'true' }, proj: o => o['os-backup-project-attr:project_id'],
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Size', v: o => gib(o.size), s: o => o.size, cls: 'num' },
+      { t: 'Volume', v: o => nameOf('volumes', o.volume_id), s: o => nameOf('volumes', o.volume_id) },
+      { t: 'Incremental', v: o => yes(o.is_incremental), s: o => o.is_incremental },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
+    transient: busyStatus,
+  },
+  voltypes: {
+    title: 'Volume types', one: 'volume type', svc: 'volume', noun: 'volume type', path: '/types', key: 'volume_types', item: 'volume_type', query: { is_public: 'None' },
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, o.id), s: o => o.name },
+      { t: 'Description', v: o => o.description, s: o => o.description },
+      { t: 'Public', v: o => yes(o.is_public), s: o => o.is_public },
+      { t: 'Extra specs', v: o => Object.entries(o.extra_specs || {}).map(([k, v]) => `${k}=${v}`).join(', ') },
+    ],
+  },
   shares: {
     title: 'Shares', one: 'share', svc: 'shared-file-system', noun: 'share', path: '/shares', list: '/shares/detail', key: 'shares', item: 'share',
     preset: { share_proto: 'NFS' }, names: ['sharenets'],
