@@ -331,7 +331,7 @@ const RULES = [
   ['placement', 'aggregate member-of', 'aggsuuid'],
 
   ['key-manager', 'URI', 'kmrefs'],
-  ['key-manager', 'secret', 'secrets'],
+  ['key-manager', 'secret', 'secrets', { c: /^(?!secret container create)/ }],
   ['key-manager', 'secret-store', 'secretstores'],
 
   ['share', 'share', 'shares'],

@@ -45,6 +45,7 @@ const COMMON = {
   'loadbalancer listener create': ['name', 'protocol', 'protocol-port', 'default-pool', 'description'],
   'loadbalancer pool create': ['name', 'protocol', 'listener', 'loadbalancer', 'lb-algorithm', 'session-persistence', 'description'],
   'loadbalancer member create': ['name', 'address', 'protocol-port', 'subnet-id', 'weight'],
+  'secret container create': ['name', 'type', 'secret'],
   'zone create': ['email', 'type', 'ttl', 'description'],
   'recordset create': ['type', 'record', 'ttl', 'description'],
   'server group create': ['policy'],
@@ -60,7 +61,7 @@ const PAIR_LABEL = { ingress: 'Direction' };
 const RARE = new Set(['project', 'project-domain', 'user-domain', 'domain', 'tag', 'no-tag', 'wait', 'or-show', 'all-projects', 'sudo-project-id', 'qos-policy']);
 
 const isFile = f => /<file(name)?>/.test(f.metavar || '') || ['user-data', 'file', 'public-key'].includes(f.name);
-const isSecret = f => /password|secret|passphrase|passcode/.test(f.name);
+const isSecret = f => /password|secret$|passphrase|passcode|^payload$/.test(f.name);
 
 function control(c, item, isArg, onchange, preset, get) {
   const pick = pickFor(item, c.group, c.name, get);
@@ -80,7 +81,7 @@ function control(c, item, isArg, onchange, preset, get) {
   if (many) {
     return combo({
       multi: many, value: many ? [].concat(preset || []) : preset, onchange,
-      placeholder: item.kind === 'kv' ? 'key=value, then Enter' : many ? 'Type, then Enter' : '',
+      placeholder: item.kind === 'kv' ? 'key=value, then Enter' : /=/.test(item.metavar || '') ? `${item.metavar.replace(/[<>]/g, '')}, then Enter` : many ? 'Type, then Enter' : '',
     });
   }
   const props = { value: preset ?? '', oninput: e => onchange(e.target.value) };

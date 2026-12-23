@@ -6,6 +6,7 @@ import { openForm } from './commands.js';
 import { section, table, del, contents, when, faint, link, poller } from './parts.js';
 import { lbs } from './balancer.js';
 import { volumes, backups } from './volume.js';
+import { secrets, containers } from './secret.js';
 import { shares, ssnaps, sharenets } from './share.js';
 import { workflowForm, runForm, prettyJSON } from './workflow.js';
 
@@ -16,7 +17,7 @@ const ports = r => {
 };
 
 export const extras = {
-  shares, ssnaps, sharenets, lbs, volumes, backups,
+  shares, ssnaps, sharenets, lbs, volumes, backups, secrets, containers,
 
   secgroups(id, get, el) {
     const rules = h('div');

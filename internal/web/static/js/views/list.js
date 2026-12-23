@@ -7,6 +7,7 @@ import { launch } from './launch.js';
 import { serverDetail } from './server.js';
 import { extras } from './extras.js';
 import { workflowForm, runForm } from './workflow.js';
+import { secretForm } from './secret.js';
 
 export function menu(anchor, items) {
   let p;
@@ -32,6 +33,7 @@ export function create(key) {
   if (key === 'servers') return launch();
   if (key === 'workflows') return workflowForm();
   if (key === 'executions') return runForm();
+  if (key === 'secrets') return secretForm();
   openForm(`${r.noun} create`, r.preset);
 }
 

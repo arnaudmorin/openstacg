@@ -32,6 +32,8 @@ function deviceName(p) {
   return short(p.device_id);
 }
 
+const refID = key => o => String(o[key] || '').split('/').pop();
+
 const busyStatus = o => tone(o.status) === 'busy';
 
 export const isLive = state => /^(RUNNING|RUNNING_DELAYED|DELAYED|WAITING|IDLE)$/.test(state);
@@ -40,7 +42,7 @@ export function wfState(state) {
   if (isLive(state)) el.className = 'st busy';
   return el;
 }
-// Mistral and Manila dates are UTC without saying so.
+// Mistral, Manila and Barbican dates are UTC without saying so.
 export const utc = s => s && s.replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, z => z || 'Z');
 
 export const R = {
@@ -258,6 +260,28 @@ export const R = {
     ],
     transient: o => tone(o.provisioning_status) === 'busy',
     del: { flags: ['--cascade'], text: 'Its listeners, pools and members are deleted too. This cannot be undone.' },
+  },
+  secrets: {
+    title: 'Secrets', one: 'secret', svc: 'key-manager', noun: 'secret', path: '/secrets', key: 'secrets',
+    id: refID('secret_ref'),
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, refID('secret_ref')(o)), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Type', v: o => pretty(o.secret_type || ''), s: o => o.secret_type },
+      { t: 'Expires', v: o => o.expiration ? new Date(utc(o.expiration)).toLocaleString() : 'Never', s: o => o.expiration },
+      { t: 'Created', v: o => ago(utc(o.created)), s: o => o.created },
+    ],
+  },
+  containers: {
+    title: 'Secret containers', one: 'secret container', svc: 'key-manager', noun: 'secret container', path: '/containers', key: 'containers',
+    id: refID('container_ref'),
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, refID('container_ref')(o)), s: o => o.name },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Type', v: o => pretty(o.type || ''), s: o => o.type },
+      { t: 'Secrets', v: o => (o.secret_refs || []).length, s: o => (o.secret_refs || []).length, cls: 'num' },
+      { t: 'Created', v: o => ago(utc(o.created)), s: o => o.created },
+    ],
   },
   zones: {
     title: 'Zones', one: 'zone', svc: 'dns', noun: 'zone', path: '/zones', key: 'zones',
