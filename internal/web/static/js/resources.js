@@ -1,5 +1,5 @@
 import { listAll, os } from './api.js';
-import { define, peek, refresh } from './store.js';
+import { define, load, peek, refresh } from './store.js';
 import { h, status, tone, bytes, ago, short, pretty, copyable } from './dom.js';
 
 export const me = { projectId: '', services: [] };
@@ -36,6 +36,12 @@ const refID = key => o => String(o[key] || '').split('/').pop();
 
 const busyStatus = o => tone(o.status) === 'busy';
 export const nodeBusy = o => !!o.target_power_state || tone(o.provision_state) === 'busy';
+export const migrating = o => /^(accepted|queued|preparing|pre-migrating|running|post-migrating|migrating|confirming|reverting)$/.test(o.status);
+export function upDown(state, forced) {
+  const el = status(state, forced && 'forced');
+  if (el) el.className = 'st ' + (state === 'up' ? 'ok' : 'err');
+  return el;
+}
 
 export const isLive = state => /^(RUNNING|RUNNING_DELAYED|DELAYED|WAITING|IDLE)$/.test(state);
 export function wfState(state) {
@@ -324,6 +330,52 @@ export const R = {
     ],
     transient: o => isLive(o.state),
   },
+  hypervisors: {
+    title: 'Hypervisors', one: 'hypervisor', svc: 'compute', noun: 'hypervisor', path: '/os-hypervisors', list: '/os-hypervisors/detail', key: 'hypervisors', item: 'hypervisor',
+    nameKey: 'hypervisor_hostname', fixed: true,
+    cols: [
+      { t: 'Name', v: o => nameCell(o.hypervisor_hostname, o.id), s: o => o.hypervisor_hostname },
+      { t: 'State', v: o => upDown(o.state), s: o => o.state },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Type', v: o => o.hypervisor_type, s: o => o.hypervisor_type },
+      { t: 'Address', v: o => o.host_ip, s: o => o.host_ip },
+    ],
+  },
+  computesvcs: {
+    title: 'Compute services', one: 'compute service', svc: 'compute', noun: 'compute service', path: '/os-services', key: 'services',
+    name: o => `${o.binary} on ${o.host}`, fixed: true, listOnly: true,
+    cols: [
+      { t: 'Service', v: o => nameCell(o.binary, o.id), s: o => o.binary },
+      { t: 'Host', v: o => o.host, s: o => o.host },
+      { t: 'Zone', v: o => o.zone, s: o => o.zone },
+      { t: 'State', v: o => upDown(o.state, o.forced_down), s: o => o.state },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'Last seen', v: o => ago(utc(o.updated_at)), s: o => o.updated_at },
+    ],
+  },
+  aggregates: {
+    title: 'Aggregates', one: 'aggregate', svc: 'compute', noun: 'aggregate', path: '/os-aggregates', key: 'aggregates', item: 'aggregate',
+    id: o => String(o.id),
+    cols: [
+      { t: 'Name', v: o => nameCell(o.name, String(o.id)), s: o => o.name },
+      { t: 'Zone', v: o => o.availability_zone, s: o => o.availability_zone },
+      { t: 'Hosts', v: o => (o.hosts || []).length, s: o => (o.hosts || []).length, cls: 'num' },
+      { t: 'Metadata', v: o => Object.entries(o.metadata || {}).map(([k, v]) => `${k}=${v}`).join(', ') },
+    ],
+  },
+  computemigs: {
+    title: 'Migrations', one: 'migration', svc: 'compute', noun: 'server migration', path: '/os-migrations', key: 'migrations',
+    idKey: 'uuid', name: o => `${pretty(o.migration_type || 'migration')} of ${nameOf('servers', o.instance_uuid)}`, fixed: true, listOnly: true, latest: 100,
+    cols: [
+      { t: 'Server', v: o => nameCell(nameOf('servers', o.instance_uuid), o.uuid), s: o => nameOf('servers', o.instance_uuid) },
+      { t: 'Type', v: o => pretty(o.migration_type || ''), s: o => o.migration_type },
+      { t: 'Status', v: o => status(o.status), s: o => o.status },
+      { t: 'From', v: o => o.source_compute, s: o => o.source_compute },
+      { t: 'To', v: o => o.dest_compute, s: o => o.dest_compute },
+      { t: 'Created', v: o => ago(utc(o.created_at)), s: o => o.created_at },
+    ],
+    transient: migrating,
+  },
   bmnodes: {
     title: 'Bare metal nodes', one: 'node', svc: 'baremetal', noun: 'baremetal node', path: '/nodes', list: '/nodes/detail', key: 'nodes', idKey: 'uuid',
     cols: [
@@ -394,6 +446,7 @@ export function setAll(on) {
 }
 
 export async function getOne(r, id) {
+  if (r.listOnly) return (await load(r.key_)).find(o => r.id(o) === id);
   const d = await os.get(r.svc, r.itemPath(id));
   return r.item ? d[r.item] : d;
 }

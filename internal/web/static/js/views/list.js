@@ -103,7 +103,7 @@ export function list(main, key, tabs, openId) {
       r.all && allProj,
       iconBtn('refresh', 'Refresh', () => refresh(key))),
     body,
-    btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled fab', ico: 'plus' }),
+    !r.fixed && btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled fab', ico: 'plus' }),
     selbar);
 
   const text = o => [...cols.map(c => c.s ? c.s(o) : ''), ...(r.search?.(o) || []), r.proj?.(o), r.id(o)].filter(x => x != null).join(' ').toLowerCase();
@@ -124,7 +124,7 @@ export function list(main, key, tabs, openId) {
 
   function head() {
     clear(thead, h('tr', null,
-      h('th', { class: 'check' }, allBox),
+      !r.fixed && h('th', { class: 'check' }, allBox),
       cols.map((c, i) => h('th', {
         class: (c.s ? 'sortable ' : '') + (c.cls || ''), 'aria-sort': sort?.i === i ? (sort.dir > 0 ? 'ascending' : 'descending') : null,
         onclick: c.s && (() => { sort = sort?.i === i ? (sort.dir > 0 ? { i, dir: -1 } : null) : { i, dir: 1 }; head(); draw(); }),
@@ -136,8 +136,7 @@ export function list(main, key, tabs, openId) {
     const items = [
       { label: 'Details', icon: 'chevron', run: () => { location.hash = `#/${key}/${encodeURIComponent(r.id(o))}`; } },
       { label: 'Copy ID', icon: 'copy', run: () => copy(r.id(o)) },
-      '-',
-      { label: 'Delete', icon: 'trash', run: () => remove(key, [o]) },
+      ...(r.fixed ? [] : ['-', { label: 'Delete', icon: 'trash', run: () => remove(key, [o]) }]),
     ];
     menu(anchor, items);
   }
@@ -151,7 +150,7 @@ export function list(main, key, tabs, openId) {
     }
     if (st.data === undefined) {
       clear(body, h('table', { class: 'data skeleton' }, thead, h('tbody', null,
-        Array.from({ length: 6 }, () => h('tr', null, h('td', { class: 'check' }), cols.map(() => h('td', null, h('span'))), h('td'))))));
+        Array.from({ length: 6 }, () => h('tr', null, !r.fixed && h('td', { class: 'check' }), cols.map(() => h('td', null, h('span'))), h('td'))))));
       return;
     }
     const all = st.data;
@@ -162,7 +161,7 @@ export function list(main, key, tabs, openId) {
     if (!all.length) {
       if (body.firstChild?.dataset?.none) return;
       const none = empty(`No ${r.title.toLowerCase()} yet`, null,
-        btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled', ico: 'plus' }));
+        !r.fixed && btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled', ico: 'plus' }));
       none.dataset.none = '1';
       clear(body, none);
     } else {
@@ -175,7 +174,7 @@ export function list(main, key, tabs, openId) {
           class: 'row' + (selected.has(id) ? ' selected' : ''), tabindex: 0, onclick: open,
           onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) open(); },
         },
-        h('td', { class: 'check' }, cb),
+        !r.fixed && h('td', { class: 'check' }, cb),
         cols.map(c => h('td', { class: c.cls || '' }, cell(c.v(o), c.t))),
         h('td', { class: 'acts' }, iconBtn('more', 'Actions', e => { e.stopPropagation(); rowMenu(o, e.currentTarget); }, true)));
       }));
@@ -261,6 +260,7 @@ export function openDetail(key, id) {
     if (r.transient?.(obj) && !(listed && r.transient(listed))) timer = setTimeout(() => reload().catch(() => {}), 3000);
   };
   const genericActions = async () => {
+    if (r.fixed) return [];
     const spec = await getSpec().catch(() => []);
     const set = spec.find(c => c.name === `${r.noun} set`);
     const idArg = spec.find(c => c.name === `${r.noun} delete`)?.args[0].name;

@@ -20,7 +20,7 @@ const SECTIONS = [
   { id: 'secrets', label: 'Secrets', icon: 'key', svc: 'key-manager', tabs: ['secrets', 'containers'] },
   { id: 'workflow', label: 'Workflows', icon: 'workflow', svc: 'workflow', tabs: ['workflows', 'executions'] },
   { id: 'identity', label: 'Identity', icon: 'identity', svc: 'identity', tabs: ['projects', 'users'] },
-  { id: 'admin', label: 'Admin', icon: 'shield', admin: true, tabs: ['bmnodes', 'bmports'] },
+  { id: 'admin', label: 'Admin', icon: 'shield', admin: true, tabs: ['hypervisors', 'computesvcs', 'aggregates', 'computemigs', 'bmnodes', 'bmports'] },
   { id: 'commands', label: 'Commands', icon: 'terminal' },
 ];
 
