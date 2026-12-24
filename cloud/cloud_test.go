@@ -450,3 +450,50 @@ func TestCancel(t *testing.T) {
 		cancel()
 	}
 }
+
+func TestKeyringOnly(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	saveKey = func(string, []byte, time.Duration) error { return errors.New("no keyring") }
+	defer func() { saveKey = keyringSave }()
+	var auths int32
+	srv := fakeCloud(t, &auths)
+	defer srv.Close()
+	s, err := NewSession(&Config{AuthType: "password", Verify: true,
+		Auth: map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p"}}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.KeyringOnly = true
+	if err := s.Authenticate(); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := filepath.Glob(filepath.Join(cacheDir(), "*")); len(files) != 0 {
+		t.Fatalf("files: %q", files)
+	}
+}
+
+func TestAuthError(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	open := func(authType string, stderr io.Writer) error {
+		s, err := NewSession(&Config{AuthType: authType, Verify: true,
+			Auth: map[string]string{"auth_url": "http://127.0.0.1:1/v3", "username": "u"}}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.PluginStderr = stderr
+		return s.Authenticate()
+	}
+	var ae *AuthError
+	noPassword := errors.New("no password")
+	defer func(f func(string) (string, error)) { PromptPassword = f }(PromptPassword)
+	PromptPassword = func(string) (string, error) { return "", noPassword }
+	if err := open("password", nil); !errors.As(err, &ae) || !errors.Is(err, noPassword) {
+		t.Errorf("got %v", err)
+	}
+	plugin := fakePlugin(t, "fails", "")
+	os.WriteFile(plugin, []byte("#!/bin/sh\necho open this page >&2\nexit 1\n"), 0o755)
+	var msg strings.Builder
+	if err := open("fails", &msg); !errors.As(err, &ae) || msg.String() != "open this page\n" {
+		t.Errorf("got %v, message %q", err, msg.String())
+	}
+}

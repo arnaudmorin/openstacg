@@ -53,6 +53,9 @@ func (s *Session) authPlugin(ctx context.Context) error {
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(in), &out, os.Stderr
+	if s.PluginStderr != nil {
+		cmd.Stderr = s.PluginStderr
+	}
 	// A browser started by the plugin may keep its outputs open.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); ctx.Err() != nil {

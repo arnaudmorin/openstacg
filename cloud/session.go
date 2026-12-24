@@ -25,6 +25,11 @@ type Session struct {
 	Debug  bool
 	Timing []Timing
 	Cache  bool
+	// KeyringOnly disables the cache when there is no usable keyring, instead
+	// of writing the token to a file.
+	KeyringOnly bool
+	// PluginStderr receives the messages of the auth plugins, os.Stderr if nil.
+	PluginStderr io.Writer
 
 	token     string
 	tok       map[string]any
@@ -67,6 +72,12 @@ func (e *HTTPError) Error() string {
 	}
 	return s
 }
+
+// AuthError tells that no token could be obtained, whatever the request was.
+type AuthError struct{ Err error }
+
+func (e *AuthError) Error() string { return e.Err.Error() }
+func (e *AuthError) Unwrap() error { return e.Err }
 
 func IsStatus(err error, codes ...int) bool {
 	var e *HTTPError

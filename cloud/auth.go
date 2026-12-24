@@ -18,6 +18,8 @@ import (
 	"golang.org/x/term"
 )
 
+// PromptPassword asks for a missing password. Programs without a terminal of
+// their own to share replace it; its error is wrapped in an AuthError.
 var PromptPassword = func(prompt string) (string, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
@@ -35,6 +37,13 @@ func (s *Session) Authenticate() error { return s.AuthenticateContext(context.Ba
 func (s *Session) AuthenticateContext(ctx context.Context) error { return s.authenticate(ctx, s.Cache) }
 
 func (s *Session) authenticate(ctx context.Context, useCache bool) error {
+	if err := s.getToken(ctx, useCache); err != nil {
+		return &AuthError{err}
+	}
+	return nil
+}
+
+func (s *Session) getToken(ctx context.Context, useCache bool) error {
 	a := s.Cfg.Auth
 	switch s.Cfg.AuthType {
 	case "none", "noauth":
@@ -64,7 +73,10 @@ func (s *Session) authenticate(ctx context.Context, useCache bool) error {
 	case "password", "v3password":
 		if a["password"] == "" {
 			pw, err := PromptPassword("Password: ")
-			if err != nil || pw == "" {
+			if err != nil {
+				return fmt.Errorf("missing password: %w", err)
+			}
+			if pw == "" {
 				return fmt.Errorf("missing password")
 			}
 			a["password"] = pw
@@ -371,6 +383,9 @@ func (s *Session) saveCache() {
 		val += "\n" + string(h)
 	}
 	if saveKey(keyName(name), []byte(val), time.Until(expires)) != nil {
+		if s.KeyringOnly {
+			return
+		}
 		e.Token, e.Headers = token, headers
 	}
 	data, err := json.Marshal(e)
