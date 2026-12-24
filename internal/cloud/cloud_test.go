@@ -403,3 +403,21 @@ func TestConcurrentReauth(t *testing.T) {
 		t.Fatalf("second refresh: err=%v auths=%d", err, auths)
 	}
 }
+
+func TestParentRegion(t *testing.T) {
+	endpoints := func(regions ...string) (out []any) {
+		for _, r := range regions {
+			out = append(out, map[string]any{"interface": "public", "region_id": r, "url": "http://" + r})
+		}
+		return
+	}
+	s := &Session{Cfg: &Config{Interface: "public", RegionName: "SBG5"}, catalog: []any{
+		map[string]any{"type": "object-store", "endpoints": endpoints("S", "SBG", "SBG7", "GRA")},
+		map[string]any{"type": "compute", "endpoints": endpoints("SBG")}}}
+	if u, err := s.catalogURL("object-store"); u != "http://SBG" {
+		t.Errorf("object-store: %q %v", u, err)
+	}
+	if u, err := s.catalogURL("compute"); err == nil {
+		t.Errorf("compute: %q", u)
+	}
+}

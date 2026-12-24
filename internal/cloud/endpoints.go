@@ -39,6 +39,7 @@ func (s *Session) catalogURL(svc string) (string, error) {
 	types := typesOf(svc)
 	region := s.Cfg.RegionName
 	var others []string
+	var parent, parentURL string
 	for _, t := range types {
 		for _, e := range s.catalog {
 			em, _ := e.(map[string]any)
@@ -52,12 +53,20 @@ func (s *Session) catalogURL(svc string) (string, error) {
 					continue
 				}
 				if region != "" && str(epm["region_id"]) != region && str(epm["region"]) != region {
-					others = append(others, str(epm["region_id"]))
+					id := str(epm["region_id"])
+					others = append(others, id)
+					if id != "" && strings.HasPrefix(region, id) && len(id) > len(parent) {
+						parent, parentURL = id, str(epm["url"])
+					}
 					continue
 				}
 				return str(epm["url"]), nil
 			}
 		}
+	}
+	// OVHcloud has one object storage region (SBG) for several compute ones (SBG5, SBG7).
+	if parent != "" && (svc == "object-store" || svc == "s3") {
+		return parentURL, nil
 	}
 	where := ""
 	if region != "" {
