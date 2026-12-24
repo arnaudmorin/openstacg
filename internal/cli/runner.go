@@ -70,7 +70,7 @@ func (r *Runner) Exec(argv []string) (stdout, stderr []byte, code int) {
 		argv = append(argv[:len(argv):len(argv)], "-f", "json")
 	}
 	var out, errOut bytes.Buffer
-	a := &App{Stdout: &out, Stderr: &errOut, cfg: r.app.cfg, session: r.app.session}
+	a := &App{Stdout: &out, Stderr: &errOut, cfg: r.app.cfg, session: r.app.session, inProcess: true}
 	code = a.run(argv)
 	return out.Bytes(), errOut.Bytes(), code
 }

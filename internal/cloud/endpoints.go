@@ -23,6 +23,7 @@ var serviceTypes = map[string][]string{
 	"baremetal":          {"baremetal"},
 	"shared-file-system": {"shared-file-system", "sharev2", "share"},
 	"dns":                {"dns"},
+	"object-store":       {"object-store"},
 }
 
 func typesOf(svc string) []string {

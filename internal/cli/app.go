@@ -66,6 +66,7 @@ type App struct {
 	cfg            *cloud.Config
 	session        *cloud.Session
 	color          bool
+	inProcess      bool // run by a Runner: no terminal
 }
 
 // Main runs the command line and returns the exit status.

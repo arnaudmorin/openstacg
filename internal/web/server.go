@@ -26,7 +26,7 @@ var staticFS embed.FS
 
 // Services the UI may use; whoami reports those with an endpoint.
 var services = []string{"compute", "network", "image", "volume", "identity", "load-balancer", "dns",
-	"key-manager", "placement", "baremetal", "shared-file-system", "workflow"}
+	"key-manager", "placement", "baremetal", "shared-file-system", "workflow", "object-store"}
 
 type Server struct {
 	r      *cli.Runner

@@ -103,6 +103,7 @@ func NewSession(cfg *Config, debug, cache bool) (*Session, error) {
 		tc.Certificates = []tls.Certificate{cert}
 	}
 	tr.TLSClientConfig = tc
+	tr.MaxIdleConnsPerHost = 32
 	return &Session{
 		Cfg:       cfg,
 		HTTP:      &http.Client{Transport: tr},

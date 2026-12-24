@@ -392,22 +392,9 @@ func imageShow(c *cli.Ctx) error {
 		return err
 	}
 	if c.Bool("human-readable") && im["size"] != nil {
-		im["size"] = humanSize(im["size"])
+		im["size"] = cli.Size(im["size"])
 	}
 	return c.PrintObj(im)
-}
-
-func humanSize(v any) string {
-	var n float64
-	fmt.Sscan(cli.S(v), &n)
-	units := []string{"", "K", "M", "G", "T", "P"}
-	i := 0
-	for n >= 1024 && i < len(units)-1 {
-		n /= 1024
-		i++
-	}
-	s := strings.TrimSuffix(fmt.Sprintf("%.1f", n), ".0")
-	return s + units[i]
 }
 
 var ptrEscape = strings.NewReplacer("~", "~0", "/", "~1")

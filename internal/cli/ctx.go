@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -101,6 +102,36 @@ func (c *Ctx) Stderr() io.Writer { return c.app.Stderr }
 
 // StderrTTY reports whether progress output can be drawn on stderr.
 func (c *Ctx) StderrTTY() bool { return isTTY(os.Stderr) }
+
+// Prompt asks a question on the terminal.
+var Prompt = func(question string) (string, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return "", err
+	}
+	defer tty.Close()
+	fmt.Fprint(tty, question)
+	answer, err := bufio.NewReader(tty).ReadString('\n')
+	return strings.TrimSpace(answer), err
+}
+
+// Confirm asks to go on, unless the command got --yes.
+func (c *Ctx) Confirm(question string) error {
+	if c.Bool("yes") {
+		return nil
+	}
+	if c.app.inProcess {
+		return fmt.Errorf("confirmation needed, use --yes")
+	}
+	answer, err := Prompt(question + " [y/N] ")
+	if err != nil {
+		return fmt.Errorf("confirmation needed, use --yes: %v", err)
+	}
+	if a := strings.ToLower(answer); a != "y" && a != "yes" {
+		return fmt.Errorf("aborted")
+	}
+	return nil
+}
 
 func (c *Ctx) Verbose() bool { return c.p.set["verbose"] }
 
@@ -320,6 +351,18 @@ func Dig(m M, keys ...string) any {
 		cur = mm[k]
 	}
 	return cur
+}
+
+// Size formats a number of bytes, e.g. 1.5G.
+func Size(v any) string {
+	n, _ := strconv.ParseFloat(S(v), 64)
+	units := []string{"", "K", "M", "G", "T", "P"}
+	i := 0
+	for n >= 1024 && i < len(units)-1 {
+		n /= 1024
+		i++
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", n), ".0") + units[i]
 }
 
 func Truthy(v any) bool {

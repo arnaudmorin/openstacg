@@ -11,6 +11,7 @@ import (
 	_ "github.com/arnaudmorin/openstacg/internal/svc/keymanager"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/loadbalancer"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/network"
+	_ "github.com/arnaudmorin/openstacg/internal/svc/objectstore"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/placement"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/share"
 	_ "github.com/arnaudmorin/openstacg/internal/svc/volume"
