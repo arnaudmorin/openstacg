@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"os"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 var zoneStatus = []string{"ACTIVE", "PENDING", "ERROR", "DELETED", "SUCCESS", "NO_OP"}

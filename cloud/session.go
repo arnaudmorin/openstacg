@@ -2,12 +2,14 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +26,11 @@ type Session struct {
 	Debug  bool
 	Timing []Timing
 	Cache  bool
+	// KeyringOnly disables the cache when there is no usable keyring, instead
+	// of writing the token to a file.
+	KeyringOnly bool
+	// PluginStderr receives the messages of the auth plugins, os.Stderr if nil.
+	PluginStderr io.Writer
 
 	token     string
 	tok       map[string]any
@@ -66,6 +73,12 @@ func (e *HTTPError) Error() string {
 	}
 	return s
 }
+
+// AuthError tells that no token could be obtained, whatever the request was.
+type AuthError struct{ Err error }
+
+func (e *AuthError) Error() string { return e.Err.Error() }
+func (e *AuthError) Unwrap() error { return e.Err }
 
 func IsStatus(err error, codes ...int) bool {
 	var e *HTTPError
@@ -115,6 +128,20 @@ func NewSession(cfg *Config, debug, cache bool) (*Session, error) {
 	}, nil
 }
 
+// WithRegion returns a session on another region with the same token.
+func (s *Session) WithRegion(region string) *Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := *s.Cfg
+	cfg.RegionName = region
+	cfg.Auth = maps.Clone(cfg.Auth) // a prompted password is written there
+	return &Session{
+		Cfg: &cfg, HTTP: s.HTTP, Debug: s.Debug, Cache: s.Cache, KeyringOnly: s.KeyringOnly, PluginStderr: s.PluginStderr,
+		token: s.token, tok: s.tok, catalog: s.catalog, expires: s.expires, cached: s.cached, authURL: s.authURL,
+		authHeaders: s.authHeaders, endpoints: map[string]string{},
+	}
+}
+
 type Req struct {
 	Method  string
 	URL     string
@@ -159,17 +186,20 @@ func (r *Resp) JSON() (map[string]any, error) {
 	return m, nil
 }
 
-func (s *Session) Do(rq Req) (*Resp, error) {
+func (s *Session) Do(rq Req) (*Resp, error) { return s.DoContext(context.Background(), rq) }
+
+// DoContext is Do with a context, that also covers reading a Stream body.
+func (s *Session) DoContext(ctx context.Context, rq Req) (*Resp, error) {
 	s.mu.RLock()
 	used, cached := s.token, s.cached
 	s.mu.RUnlock()
-	r, err := s.do(rq)
+	r, err := s.do(ctx, rq)
 	if IsStatus(err, 401) && cached && !rq.NoAuth {
 		if _, replayable := rq.Body.(io.Reader); !replayable {
-			if err := s.reauth(used); err != nil {
+			if err := s.reauth(ctx, used); err != nil {
 				return nil, err
 			}
-			return s.do(rq)
+			return s.do(ctx, rq)
 		}
 	}
 	return r, err
@@ -177,25 +207,27 @@ func (s *Session) Do(rq Req) (*Resp, error) {
 
 // reauth authenticates again unless another request already replaced the
 // rejected token.
-func (s *Session) reauth(rejected string) error {
+func (s *Session) reauth(ctx context.Context, rejected string) error {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	if s.Token() != rejected {
 		return nil
 	}
 	s.removeCache()
-	return s.authenticate(false)
+	return s.authenticate(ctx, false)
 }
 
 // Refresh authenticates again when the token expires within 5 minutes.
-func (s *Session) Refresh() error {
+func (s *Session) Refresh() error { return s.RefreshContext(context.Background()) }
+
+func (s *Session) RefreshContext(ctx context.Context) error {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	exp := s.TokenExpires()
 	if exp.IsZero() || time.Until(exp) > 5*time.Minute {
 		return nil
 	}
-	return s.authenticate(false)
+	return s.authenticate(ctx, false)
 }
 
 const maxTiming = 500
@@ -207,7 +239,7 @@ func (s *Session) Timings() []Timing {
 	return append([]Timing(nil), s.Timing...)
 }
 
-func (s *Session) do(rq Req) (*Resp, error) {
+func (s *Session) do(ctx context.Context, rq Req) (*Resp, error) {
 	var body io.Reader
 	var raw []byte
 	ct := rq.CT
@@ -235,7 +267,7 @@ func (s *Session) do(rq Req) (*Resp, error) {
 		}
 		u += sep + q
 	}
-	req, err := http.NewRequest(rq.Method, u, body)
+	req, err := http.NewRequestWithContext(ctx, rq.Method, u, body)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +299,7 @@ func (s *Session) do(rq Req) (*Resp, error) {
 	start := time.Now()
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach %s: %v", req.URL.Host, err)
+		return nil, fmt.Errorf("cannot reach %s: %w", req.URL.Host, err)
 	}
 	s.mu.Lock()
 	s.Timing = append(s.Timing, Timing{Method: rq.Method, URL: u, Status: resp.StatusCode, Dur: time.Since(start)})

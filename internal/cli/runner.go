@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/arnaudmorin/openstacg/internal/cloud"
+	"github.com/arnaudmorin/openstacg/cloud"
 )
 
 // Runner runs commands in-process and sends raw API calls, sharing one

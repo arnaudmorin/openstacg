@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,6 +168,9 @@ func TestPublicClouds(t *testing.T) {
 	}
 	if c, err = Load(map[string]string{"cloud": "prof"}); err != nil || c.RegionName != "OTHER" {
 		t.Fatalf("profile should win over cloud: %+v %v", c, err)
+	}
+	if got := Clouds(); !slices.Equal(got, []string{"infra", "prof"}) {
+		t.Fatalf("clouds %q", got)
 	}
 }
 
@@ -404,6 +409,21 @@ func TestConcurrentReauth(t *testing.T) {
 	}
 }
 
+func TestWithRegion(t *testing.T) {
+	eps := []any{}
+	for _, r := range []string{"R1", "R2"} {
+		eps = append(eps, map[string]any{"interface": "public", "region_id": r, "url": "http://" + r + "/v2.1"})
+	}
+	s := &Session{Cfg: &Config{Interface: "public", RegionName: "R1", Auth: map[string]string{}}, token: "tok",
+		catalog: []any{map[string]any{"type": "compute", "endpoints": eps}}, endpoints: map[string]string{}}
+	other := s.WithRegion("R2")
+	for s, want := range map[*Session]string{s: "http://R1/v2.1", other: "http://R2/v2.1"} {
+		if u, err := s.Endpoint("compute"); u != want || err != nil || s.Token() != "tok" {
+			t.Errorf("got %q %v, want %q", u, err, want)
+		}
+	}
+}
+
 func TestParentRegion(t *testing.T) {
 	endpoints := func(regions ...string) (out []any) {
 		for _, r := range regions {
@@ -419,5 +439,80 @@ func TestParentRegion(t *testing.T) {
 	}
 	if u, err := s.catalogURL("compute"); err == nil {
 		t.Errorf("compute: %q", u)
+	}
+}
+
+func TestCancel(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	plugin := fakePlugin(t, "slow", "")
+	os.WriteFile(plugin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755)
+	s, err := NewSession(&Config{AuthType: "slow", Verify: true, Auth: map[string]string{"auth_url": srv.URL}}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func(context.Context) error{
+		"request": func(ctx context.Context) error {
+			_, err := s.DoContext(ctx, Req{Method: "GET", URL: srv.URL})
+			return err
+		},
+		"plugin": s.AuthenticateContext,
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		start := time.Now()
+		if err := f(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+			t.Errorf("%s: %v after %v", name, err, time.Since(start))
+		}
+		cancel()
+	}
+}
+
+func TestKeyringOnly(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	saveKey = func(string, []byte, time.Duration) error { return errors.New("no keyring") }
+	defer func() { saveKey = keyringSave }()
+	var auths int32
+	srv := fakeCloud(t, &auths)
+	defer srv.Close()
+	s, err := NewSession(&Config{AuthType: "password", Verify: true,
+		Auth: map[string]string{"auth_url": srv.URL + "/v3", "username": "u", "password": "p"}}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.KeyringOnly = true
+	if err := s.Authenticate(); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := filepath.Glob(filepath.Join(cacheDir(), "*")); len(files) != 0 {
+		t.Fatalf("files: %q", files)
+	}
+}
+
+func TestAuthError(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	open := func(authType string, stderr io.Writer) error {
+		s, err := NewSession(&Config{AuthType: authType, Verify: true,
+			Auth: map[string]string{"auth_url": "http://127.0.0.1:1/v3", "username": "u"}}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.PluginStderr = stderr
+		return s.Authenticate()
+	}
+	var ae *AuthError
+	noPassword := errors.New("no password")
+	defer func(f func(string) (string, error)) { PromptPassword = f }(PromptPassword)
+	PromptPassword = func(string) (string, error) { return "", noPassword }
+	if err := open("password", nil); !errors.As(err, &ae) || !errors.Is(err, noPassword) {
+		t.Errorf("got %v", err)
+	}
+	plugin := fakePlugin(t, "fails", "")
+	os.WriteFile(plugin, []byte("#!/bin/sh\necho open this page >&2\nexit 1\n"), 0o755)
+	var msg strings.Builder
+	if err := open("fails", &msg); !errors.As(err, &ae) || msg.String() != "open this page\n" {
+		t.Errorf("got %v, message %q", err, msg.String())
 	}
 }

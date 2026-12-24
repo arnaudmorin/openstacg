@@ -10,8 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 var secretCols = cli.Cols("Secret href", "secret_ref", "Name", "name", "Created", "created", "Status", "status",

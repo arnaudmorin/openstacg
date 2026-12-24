@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 var resServer = cli.Res{Svc: "compute", Path: "/servers", Key: "server", ListKey: "servers", Name: "server", ListPath: "/servers/detail"}

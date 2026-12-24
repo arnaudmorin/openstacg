@@ -4,8 +4,10 @@ package cloud
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -122,6 +124,16 @@ func truthy(s string) bool {
 	return false
 }
 
+func cloudsYAML() map[string]any {
+	return loadYAML([]string{"clouds.yaml", "clouds.yml"}, "OS_CLIENT_CONFIG_FILE")
+}
+
+// Clouds lists the names of the clouds of clouds.yaml.
+func Clouds() []string {
+	cs, _ := cloudsYAML()["clouds"].(map[string]any)
+	return slices.Sorted(maps.Keys(cs))
+}
+
 // Load resolves the configuration. opts holds the global command line
 // options (auth keys, "cloud", "region_name", ...).
 func Load(opts map[string]string) (*Config, error) {
@@ -132,7 +144,7 @@ func Load(opts map[string]string) (*Config, error) {
 	}
 	cfg := map[string]any{}
 	if cloudName != "" {
-		clouds := loadYAML([]string{"clouds.yaml", "clouds.yml"}, "OS_CLIENT_CONFIG_FILE")
+		clouds := cloudsYAML()
 		cs, _ := clouds["clouds"].(map[string]any)
 		c, ok := cs[cloudName].(map[string]any)
 		if !ok {

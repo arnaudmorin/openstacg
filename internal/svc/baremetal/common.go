@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 	"gopkg.in/yaml.v3"
 )
 

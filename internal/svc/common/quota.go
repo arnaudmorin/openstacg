@@ -1,8 +1,8 @@
 package common
 
 import (
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 type quota struct{ flag, svc, key, title string }
