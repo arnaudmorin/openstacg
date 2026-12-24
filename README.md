@@ -27,6 +27,20 @@ From sources: `make` builds `bin/openstacg`, `make install` installs it.
 `openstacg --help` lists the commands, `openstacg help <command>` shows one. Command words can be
 abbreviated (`openstacg ser li`).
 
+## Object storage
+
+`container` and `object` commands use Swift, `s3 bucket` and `s3 object` ones use S3. To empty a
+container or a bucket, with all the versions of its objects, and delete it:
+
+    openstacg container delete --recursive <container>
+    openstacg s3 bucket delete --recursive <bucket>
+
+`object delete --recursive <container> [<prefix>]` only deletes the objects. They all ask for a
+confirmation, unless `--yes` is given.
+
+S3 uses the keys of `ec2 credentials list` and the endpoint of the catalog, or `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_ENDPOINT_URL`.
+
 ## Token cache
 
 The keystone token is reused until it expires, so most commands make a single API call. It is kept

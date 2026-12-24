@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,7 +68,8 @@ func (e *HTTPError) Error() string {
 }
 
 func IsStatus(err error, codes ...int) bool {
-	if e, ok := err.(*HTTPError); ok {
+	var e *HTTPError
+	if errors.As(err, &e) {
 		for _, c := range codes {
 			if e.Status == c {
 				return true
@@ -353,7 +355,7 @@ func (s *Session) debugReq(req *http.Request, body []byte) {
 	parts = append(parts, "-X", req.Method, "'"+req.URL.String()+"'")
 	for _, k := range sortedHeaderKeys(req.Header) {
 		v := req.Header.Get(k)
-		if strings.EqualFold(k, "X-Auth-Token") || s.isAuthHeader(k) {
+		if strings.EqualFold(k, "X-Auth-Token") || strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "X-Amz-Security-Token") || s.isAuthHeader(k) {
 			v = "***"
 		}
 		parts = append(parts, fmt.Sprintf("-H '%s: %s'", k, v))

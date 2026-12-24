@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,6 +25,7 @@ var serviceTypes = map[string][]string{
 	"shared-file-system": {"shared-file-system", "sharev2", "share"},
 	"dns":                {"dns"},
 	"object-store":       {"object-store"},
+	"s3":                 {"s3", "object-store-s3-standard", "object-store-s3", "object-store-s3-tape"}, // object-store-s3*: OVHcloud
 }
 
 func typesOf(svc string) []string {
@@ -36,6 +38,7 @@ func typesOf(svc string) []string {
 func (s *Session) catalogURL(svc string) (string, error) {
 	types := typesOf(svc)
 	region := s.Cfg.RegionName
+	var others []string
 	for _, t := range types {
 		for _, e := range s.catalog {
 			em, _ := e.(map[string]any)
@@ -49,6 +52,7 @@ func (s *Session) catalogURL(svc string) (string, error) {
 					continue
 				}
 				if region != "" && str(epm["region_id"]) != region && str(epm["region"]) != region {
+					others = append(others, str(epm["region_id"]))
 					continue
 				}
 				return str(epm["url"]), nil
@@ -58,6 +62,10 @@ func (s *Session) catalogURL(svc string) (string, error) {
 	where := ""
 	if region != "" {
 		where = " in region " + region
+	}
+	if len(others) > 0 {
+		slices.Sort(others)
+		where += " (available in " + strings.Join(slices.Compact(others), ", ") + ")"
 	}
 	return "", fmt.Errorf("no %s endpoint for service %s%s", s.Cfg.Interface, types[0], where)
 }

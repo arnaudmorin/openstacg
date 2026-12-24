@@ -13,7 +13,7 @@ import (
 	"github.com/arnaudmorin/openstacg/internal/cli"
 )
 
-func runCLI(t *testing.T, endpoint string, argv ...string) int {
+func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, e := range os.Environ() {
 		if k, _, _ := strings.Cut(e, "="); strings.HasPrefix(k, "OS_") || strings.HasPrefix(k, "AWS_") {
@@ -23,6 +23,9 @@ func runCLI(t *testing.T, endpoint string, argv ...string) int {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
+}
+
+func runCLI(endpoint string, argv ...string) int {
 	return cli.Main(append([]string{"--no-cache", "--os-auth-type", "none", "--os-endpoint", endpoint}, argv...))
 }
 
@@ -75,6 +78,7 @@ func fakeSwift(t *testing.T, names ...string) (string, func() []string) {
 
 func TestRecursiveDelete(t *testing.T) {
 	retryDelay = 0
+	clearEnv(t)
 	defer func(p func(string) (string, error)) { cli.Prompt = p }(cli.Prompt)
 	all := []string{"a?b c", "d/1", "d/2", "d/3", "z"}
 	for _, tc := range []struct {
@@ -93,7 +97,7 @@ func TestRecursiveDelete(t *testing.T) {
 	} {
 		cli.Prompt = func(string) (string, error) { return tc.answer, nil }
 		url, left := fakeSwift(t, slices.Clone(all)...)
-		if code := runCLI(t, url, tc.argv...); code != tc.code {
+		if code := runCLI(url, tc.argv...); code != tc.code {
 			t.Errorf("%q: exit %d", tc.argv, code)
 		}
 		if got := left(); !slices.Equal(got, tc.want) {

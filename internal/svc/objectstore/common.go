@@ -1,5 +1,5 @@
 // Package objectstore implements the Object Storage (Swift) API v1 commands
-// (https://docs.openstack.org/api-ref/object-store/).
+// (https://docs.openstack.org/api-ref/object-store/), and the S3 ones.
 package objectstore
 
 import (
@@ -43,7 +43,13 @@ func recurseFlags(help string) []cli.Flag {
 }
 
 func purge(c *cli.Ctx, targets []target, question string) error {
-	if !c.Bool("yes") {
+	if c.Bool("yes") {
+		for _, t := range targets {
+			if _, _, err := t.page(url.Values{}); err != nil {
+				return err
+			}
+		}
+	} else {
 		var lines []string
 		for _, t := range targets {
 			n, err := t.count()

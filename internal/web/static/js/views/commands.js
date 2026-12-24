@@ -12,10 +12,10 @@ export const getSpec = () => (specP ||= spec().catch(e => { specP = null; throw 
 const GROUPS = {
   common: 'Common', compute: 'Compute', network: 'Network', image: 'Image', volume: 'Block storage', identity: 'Identity',
   'load-balancer': 'Load balancer', dns: 'DNS', 'key-manager': 'Key manager', placement: 'Placement', baremetal: 'Bare metal',
-  share: 'Shared file systems', workflow: 'Workflow', 'object-store': 'Object storage',
+  share: 'Shared file systems', workflow: 'Workflow', 'object-store': 'Object storage', s3: 'S3',
 };
 const groupLabel = g => GROUPS[g] || pretty(g);
-const groupSvc = { share: 'shared-file-system', common: null };
+const groupSvc = { share: 'shared-file-system', common: null, s3: null };
 
 // Flags shown up front; the rest go under "More options".
 const COMMON = {
