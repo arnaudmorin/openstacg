@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/arnaudmorin/openstacg/internal/cloud"
+	"github.com/arnaudmorin/openstacg/cloud"
 )
 
 // M is a decoded JSON object.

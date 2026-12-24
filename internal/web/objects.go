@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"path"
 
-	"github.com/arnaudmorin/openstacg/internal/cloud"
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/svc/objectstore"
 )
 

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arnaudmorin/openstacg/internal/cloud"
+	"github.com/arnaudmorin/openstacg/cloud"
 )
 
 var Version = "dev"

@@ -4,8 +4,8 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 // Entry is a container, an object, or a folder: the names sharing a prefix up to a "/".

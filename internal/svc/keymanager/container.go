@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 var containerCols = []cli.Col{

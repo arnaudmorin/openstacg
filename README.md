@@ -56,6 +56,11 @@ Any other type `foo` is delegated to an `openstacg-auth-foo` program found in `P
 cloud config as JSON on stdin and prints a scoped token as JSON on stdout (plus optional extra
 headers to send with every request).
 
+## Go package
+
+The `cloud` package (clouds.yaml, authentication, token cache, endpoints and requests) can be
+imported by other programs. They share the cached token with openstacg.
+
 ## Web UI
 
 ![web UI](docs/web.png)

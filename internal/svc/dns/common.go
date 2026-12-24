@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arnaudmorin/openstacg/cloud"
 	"github.com/arnaudmorin/openstacg/internal/cli"
-	"github.com/arnaudmorin/openstacg/internal/cloud"
 )
 
 type M = cli.M
