@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
@@ -21,6 +23,7 @@ import (
 type s3Client struct {
 	sess                                  *cloud.Session
 	endpoint, region, key, secret, amzTok string
+	mu                                    sync.Mutex // protects region
 }
 
 func env(names ...string) string {
@@ -79,8 +82,10 @@ func keystoneKeys(c *cli.Ctx) (string, string, error) {
 			return cli.S(o["access"]), cli.S(o["secret"]), nil
 		}
 	}
-	return "", "", cli.Errorf("no S3 key for this project: use 'ec2 credentials create', or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	return "", "", ErrNoKey
 }
+
+var ErrNoKey = errors.New("no S3 key for this project: use 'ec2 credentials create', or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
 
 type s3Error struct {
 	Code, Message, Region string
@@ -99,7 +104,10 @@ type s3Req struct {
 	method, bucket, key string
 	query               url.Values
 	body                []byte
-	file                *file // sent instead of body
+	file                *file     // sent instead of body
+	reader              io.Reader // idem, size bytes, without any retry
+	size                int64
+	contentType         string
 	stream              bool
 }
 
@@ -107,11 +115,21 @@ func (s *s3Client) do(rq s3Req) (*cloud.Resp, error) {
 	r, err := s.send(rq)
 	// The endpoint knows its region better than our configuration.
 	var e *s3Error
-	if errors.As(err, &e) && e.Region != "" && e.Region != s.region {
+	if errors.As(err, &e) && e.Region != "" && e.Region != s.getRegion() {
+		s.mu.Lock()
 		s.region = e.Region
-		return s.send(rq)
+		s.mu.Unlock()
+		if rq.reader == nil {
+			return s.send(rq)
+		}
 	}
 	return r, err
+}
+
+func (s *s3Client) getRegion() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.region
 }
 
 func (s *s3Client) send(rq s3Req) (*cloud.Resp, error) {
@@ -130,6 +148,10 @@ func (s *s3Client) send(rq s3Req) (*cloud.Resp, error) {
 		}
 		cr.Body, cr.Length, hash = f, rq.file.size, "UNSIGNED-PAYLOAD"
 	}
+	if rq.reader != nil && rq.size > 0 {
+		cr.Body, cr.Length, hash = rq.reader, rq.size, "UNSIGNED-PAYLOAD"
+	}
+	cr.CT = rq.contentType
 	h, err := s.sign(rq.method, p, query, hash, time.Now())
 	if err != nil {
 		return nil, err
@@ -188,7 +210,7 @@ func (s *s3Client) sign(method, path, query, hash string, now time.Time) (map[st
 	}
 	signed := strings.Join(names, ";")
 	canonical := strings.Join([]string{method, u.EscapedPath() + path, query, headers, signed, hash}, "\n")
-	scope := strings.Join([]string{date[:8], s.region, "s3", "aws4_request"}, "/")
+	scope := strings.Join([]string{date[:8], s.getRegion(), "s3", "aws4_request"}, "/")
 	key := []byte("AWS4" + s.secret)
 	for _, part := range strings.Split(scope, "/") {
 		key = mac(key, part)

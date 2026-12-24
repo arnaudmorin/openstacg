@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -119,11 +118,9 @@ func init() {
 			Flags: []cli.Flag{cli.Str("file", "Destination file, - for stdout (default: the object name)")},
 			Run: func(c *cli.Ctx) error {
 				return save(c, func(name string) (io.ReadCloser, error) {
-					// Go would otherwise decompress the objects stored with a gzip encoding.
-					r, err := c.Do(svc, cloud.Req{Method: "GET", URL: path(c.Arg("container"), name), Stream: true,
-						Headers: map[string]string{"Accept": "*/*", "Accept-Encoding": "identity"}})
+					r, err := get(c, c.Arg("container"), name)
 					if err != nil {
-						return nil, notFound(err, "object", name)
+						return nil, err
 					}
 					return r.HTTP.Body, nil
 				})
@@ -162,6 +159,13 @@ func head(c *cli.Ctx, container, object string) (http.Header, error) {
 		return nil, notFound(err, "container", container)
 	}
 	return r.Header, nil
+}
+
+func get(c *cli.Ctx, container, name string) (*cloud.Resp, error) {
+	// Go would otherwise decompress the objects stored with a gzip encoding.
+	r, err := c.Do(svc, cloud.Req{Method: "GET", URL: path(container, name), Stream: true,
+		Headers: map[string]string{"Accept": "*/*", "Accept-Encoding": "identity"}})
+	return r, notFound(err, "object", name)
 }
 
 func meta(h http.Header, prefix string) M {
@@ -335,8 +339,7 @@ func containerTarget(c *cli.Ctx, name, prefix string) (target, error) {
 		}
 		items := make([]item, len(objs))
 		for i, o := range objs {
-			size, _ := strconv.ParseInt(cli.S(o["bytes"]), 10, 64)
-			items[i] = item{cli.S(o["name"]), cli.S(o["version_id"]), size}
+			items[i] = item{cli.S(o["name"]), cli.S(o["version_id"]), integer(o["bytes"])}
 		}
 		last := items[len(items)-1]
 		return items, cloud.Q("marker", last.name, "version_marker", last.version), nil

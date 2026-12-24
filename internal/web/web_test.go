@@ -35,6 +35,10 @@ func setup(t *testing.T) (*Server, *fake) {
 			w.Write([]byte(`{"flavors": [{"id": "f1", "name": "small", "vcpus": 1, "ram": 512, "disk": 1}]}`))
 		case "POST /v2.1/os-keypairs":
 			w.Write([]byte(`{"keypair": {"name": "k", "type": "ssh", "fingerprint": "fp"}}`))
+		case "PUT /ct/a//b c", "HEAD /ct":
+			w.WriteHeader(201)
+		case "GET /ct/a//b c":
+			w.Write([]byte("data"))
 		case "POST /v2/workflows":
 			w.Write([]byte(`{"workflows": [{"id": "w1", "name": "hello"}]}`))
 		default:
@@ -145,5 +149,26 @@ func TestProxy(t *testing.T) {
 	w = do(s, "GET", "/api/os/compute/nope", "", authed(s))
 	if w.Code != 404 || !strings.Contains(w.Body.String(), "nothing here") {
 		t.Fatalf("404: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestObjects(t *testing.T) {
+	s, f := setup(t)
+	const q = "?container=ct&name=a%2F%2Fb+c"
+	big := strings.Repeat("x", 9<<20)
+	if w := do(s, "PUT", "/api/objects/swift/upload"+q, big, authed(s)); w.Code != 204 || f.bodies["PUT /ct/a//b c"] != big {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	link := map[string]string{"Cookie": s.cookie + "=" + s.token}
+	if w := do(s, "GET", "/api/objects/swift/download"+q, "", link); w.Code != 403 {
+		t.Fatalf("download from elsewhere: %d", w.Code)
+	}
+	link["Sec-Fetch-Site"] = "same-origin"
+	w := do(s, "GET", "/api/objects/swift/download"+q, "", link)
+	if w.Code != 200 || w.Body.String() != "data" || w.Header().Get("Content-Disposition") != `attachment; filename="b c"` {
+		t.Fatalf("download: %d %s %v", w.Code, w.Body, w.Header())
+	}
+	if w := do(s, "PUT", "/api/objects/swift/upload"+q, "x", link); w.Code != 403 {
+		t.Fatalf("upload without the header: %d", w.Code)
 	}
 }

@@ -333,6 +333,8 @@ const RULES = [
   ['key-manager', 'URI', 'kmrefs'],
   ['key-manager', 'secret', 'secrets', { c: /^(?!secret container create)/ }],
   ['key-manager', 'secret-store', 'secretstores'],
+  ['object-store', 'container', 'swift', { c: /^(?!container create)/ }],
+  ['s3', 'bucket', 's3', { c: /^(?!s3 bucket create)/ }],
 
   ['share', 'share', 'shares'],
   ['share', 'share-network share_network new-share-network', 'sharenets'],

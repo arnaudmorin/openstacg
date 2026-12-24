@@ -61,8 +61,8 @@ headers to send with every request).
 ![web UI](docs/web.png)
 
 `openstacg web` starts a web UI on 127.0.0.1 and opens it in the browser. It lists and manages the
-main resources (servers, images, volumes, networks, load balancers, DNS, workflows...) and can run any other
-command from a form (Ctrl+K). Each form shows the matching command line. The keystone token never
+main resources (servers, images, volumes, shares, networks, load balancers, DNS, secrets, workflows...),
+uploads and downloads objects, and can run any other command from a form (Ctrl+K). Each form shows the matching command line. The keystone token never
 leaves openstacg. Stop it with Ctrl+C.
 
 ## Shell completion

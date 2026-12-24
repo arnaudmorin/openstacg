@@ -15,8 +15,8 @@ export function activity() {
       const runs = [...(data?.runs || [])].reverse();
       clear(listEl, runs.length ? runs.map(r => {
         const line = ['openstacg', ...r.argv].map(shellQuote).join(' ');
-        return h('div', { class: 'e' + (r.code ? ' bad' : '') }, h('span', { class: 'm' }, r.code ? `exit ${r.code}` : 'ok'),
-          copyable(line, line, 'u'), h('span', { class: 'd' }, ms(r.dur)));
+        return h('div', { class: 'e' + (r.code ? ' bad' : '') }, h('span', { class: 'm' }, r.running ? 'running' : r.code ? `exit ${r.code}` : 'ok'),
+          copyable(line, line, 'u'), h('span', { class: 'd' }, r.running ? r.progress : ms(r.dur)));
       }) : empty('Nothing ran yet', 'Commands run from this page show up here'));
     } else {
       const calls = [...(data?.calls || [])].reverse();

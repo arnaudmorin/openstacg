@@ -103,6 +103,15 @@ func (c *Ctx) Stderr() io.Writer { return c.app.Stderr }
 // StderrTTY reports whether progress output can be drawn on stderr.
 func (c *Ctx) StderrTTY() bool { return isTTY(os.Stderr) }
 
+// Progress tells how far a long command is, replacing the previous message.
+func (c *Ctx) Progress(msg string) {
+	if c.app.progress != nil {
+		c.app.progress(msg)
+	} else if c.StderrTTY() {
+		fmt.Fprintf(c.app.Stderr, "\r%s\r", msg)
+	}
+}
+
 // Prompt asks a question on the terminal.
 var Prompt = func(question string) (string, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
@@ -120,7 +129,7 @@ func (c *Ctx) Confirm(question string) error {
 	if c.Bool("yes") {
 		return nil
 	}
-	if c.app.inProcess {
+	if c.app.progress != nil {
 		return fmt.Errorf("confirmation needed, use --yes")
 	}
 	answer, err := Prompt(question + " [y/N] ")

@@ -45,8 +45,8 @@ func (r *Runner) Config() *cloud.Config { return r.app.cfg }
 var notInProcess = []string{"web", "console connect"}
 
 // Exec runs a command line (without the program name). Commands with output
-// get "-f json".
-func (r *Runner) Exec(argv []string) (stdout, stderr []byte, code int) {
+// get "-f json". Long commands report to progress.
+func (r *Runner) Exec(argv []string, progress func(string)) (stdout, stderr []byte, code int) {
 	var words []string
 	for _, w := range argv {
 		if strings.HasPrefix(w, "-") {
@@ -69,18 +69,30 @@ func (r *Runner) Exec(argv []string) (stdout, stderr []byte, code int) {
 	if cmd.Out != OutNone {
 		argv = append(argv[:len(argv):len(argv)], "-f", "json")
 	}
+	if progress == nil {
+		progress = func(string) {}
+	}
 	var out, errOut bytes.Buffer
-	a := &App{Stdout: &out, Stderr: &errOut, cfg: r.app.cfg, session: r.app.session, inProcess: true}
+	a := &App{Stdout: &out, Stderr: &errOut, cfg: r.app.cfg, session: r.app.session, progress: progress}
 	code = a.run(argv)
 	return out.Bytes(), errOut.Bytes(), code
 }
 
 // Call sends a request to a service; rq.URL is relative to its endpoint.
 func (r *Runner) Call(svc string, rq cloud.Req) (*cloud.Resp, error) {
+	c, err := r.Ctx()
+	if err != nil {
+		return nil, err
+	}
+	return c.Do(svc, rq)
+}
+
+// Ctx returns a context to call the APIs without running a command.
+func (r *Runner) Ctx() (*Ctx, error) {
 	if err := r.app.session.Refresh(); err != nil {
 		return nil, err
 	}
-	return (&Ctx{app: r.app, p: r.app.global}).Do(svc, rq)
+	return &Ctx{app: r.app, p: r.app.global}, nil
 }
 
 type SpecArg struct {

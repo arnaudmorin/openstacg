@@ -8,6 +8,7 @@ import { serverDetail } from './server.js';
 import { extras } from './extras.js';
 import { workflowForm, runForm } from './workflow.js';
 import { secretForm } from './secret.js';
+import { removeContainers } from './objects.js';
 
 export function menu(anchor, items) {
   let p;
@@ -39,6 +40,7 @@ export function create(key) {
 
 export async function remove(key, items) {
   const r = R[key];
+  if (r.store) { removeContainers(key, items.map(r.id)); return false; }
   const label = items.length === 1 ? `${r.one} ${r.name(items[0]) || short(r.id(items[0]))}` : `${items.length} ${r.title.toLowerCase()}`;
   if (!await confirm({ title: `Delete ${label}?`, text: r.del?.text || 'This cannot be undone.' })) return false;
   const ids = items.map(r.id);
@@ -57,6 +59,7 @@ export async function remove(key, items) {
 
 export function list(main, key, tabs, openId) {
   const r = R[key];
+  const many = r.many || r.title.toLowerCase();
   let filter = '', sort = null, selected = new Set(), detailClose = null;
   const visibleTabs = tabs.filter(t => me.services.includes(R[t].svc));
   const tbody = h('tbody');
@@ -68,7 +71,7 @@ export function list(main, key, tabs, openId) {
     selected = allBox.checked ? new Set(rows.map(r.id)) : new Set();
     draw();
   } });
-  const filterInput = h('input', { type: 'search', placeholder: `Filter ${r.title.toLowerCase()}`, 'aria-label': 'Filter', oninput: () => { filter = filterInput.value.toLowerCase(); draw(); } });
+  const filterInput = h('input', { type: 'search', placeholder: `Filter ${many}`, 'aria-label': 'Filter', oninput: () => { filter = filterInput.value.toLowerCase(); draw(); } });
   const selbar = h('div', { class: 'selbar', hidden: true });
   const projCol = { t: 'Project', v: o => nameOf('projects', r.proj(o)), s: o => nameOf('projects', r.proj(o)) };
   const colsNow = () => scope.all && r.all ? [...r.cols, projCol] : r.cols;
@@ -134,8 +137,8 @@ export function list(main, key, tabs, openId) {
 
   function rowMenu(o, anchor) {
     const items = [
-      { label: 'Details', icon: 'chevron', run: () => { location.hash = `#/${key}/${encodeURIComponent(r.id(o))}`; } },
-      { label: 'Copy ID', icon: 'copy', run: () => copy(r.id(o)) },
+      { label: r.store ? 'Open' : 'Details', icon: 'chevron', run: () => { location.hash = `#/${key}/${encodeURIComponent(r.id(o))}`; } },
+      { label: r.store ? 'Copy name' : 'Copy ID', icon: 'copy', run: () => copy(r.id(o)) },
       ...(r.fixed ? [] : ['-', { label: 'Delete', icon: 'trash', run: () => remove(key, [o]) }]),
     ];
     menu(anchor, items);
@@ -144,7 +147,9 @@ export function list(main, key, tabs, openId) {
   function draw() {
     const st = state(key);
     if (st.data === undefined && st.error) {
-      clear(body, empty(`Cannot list ${r.title.toLowerCase()}`, st.error.message, btn('Retry', () => refresh(key))));
+      const fix = r.fix?.(st.error);
+      clear(body, empty(`Cannot list ${many}`, st.error.message,
+        fix ? btn(fix.label, () => openForm(fix.command, {}, () => refresh(key)), { kind: 'filled' }) : btn('Retry', () => refresh(key))));
       count.textContent = '';
       return;
     }
@@ -157,10 +162,10 @@ export function list(main, key, tabs, openId) {
     const rows = rowsNow();
     selected = new Set([...selected].filter(id => all.some(o => r.id(o) === id)));
     const latest = r.latest && all.length >= r.latest ? 'latest ' : '';
-    count.textContent = latest + (filter ? `${rows.length} of ${all.length}` : `${all.length} ${all.length === 1 ? r.one : r.title.toLowerCase()}`);
+    count.textContent = latest + (filter ? `${rows.length} of ${all.length}` : `${all.length} ${all.length === 1 ? r.one : many}`);
     if (!all.length) {
       if (body.firstChild?.dataset?.none) return;
-      const none = empty(`No ${r.title.toLowerCase()} yet`, null,
+      const none = empty(`No ${many} yet`, null,
         !r.fixed && btn(r.create || `Create ${r.one}`, () => create(key), { kind: 'filled', ico: 'plus' }));
       none.dataset.none = '1';
       clear(body, none);
@@ -294,4 +299,3 @@ export function openDetail(key, id) {
   if (obj) draw();
   return s.close;
 }
-

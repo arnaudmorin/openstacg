@@ -17,16 +17,12 @@ func init() {
 		cli.Cmd{
 			Name: "s3 bucket list", Help: "List S3 buckets", Out: cli.OutList,
 			Run: withS3(func(c *cli.Ctx, s *s3Client) error {
-				var res struct {
-					Buckets struct {
-						Bucket []struct{ Name, CreationDate string }
-					}
-				}
-				if err := s.get("", nil, &res); err != nil {
+				bs, err := s.buckets()
+				if err != nil {
 					return err
 				}
 				rows := []M{}
-				for _, b := range res.Buckets.Bucket {
+				for _, b := range bs {
 					rows = append(rows, M{"name": b.Name, "created": b.CreationDate})
 				}
 				return c.PrintList(rows, cli.Cols("Name", "name", "Created At", "created"))
@@ -41,8 +37,8 @@ func init() {
 					return err
 				}
 				var body []byte
-				if s.region != "us-east-1" {
-					body = []byte("<CreateBucketConfiguration " + s3NS + "><LocationConstraint>" + s.region + "</LocationConstraint></CreateBucketConfiguration>")
+				if region := s.getRegion(); region != "us-east-1" {
+					body = []byte("<CreateBucketConfiguration " + s3NS + "><LocationConstraint>" + region + "</LocationConstraint></CreateBucketConfiguration>")
 				}
 				return c.Each(c.Args("bucket"), "bucket", func(name string) error {
 					if name == "" || strings.Contains(name, "/") {
@@ -132,6 +128,16 @@ func (s *s3Client) get(bucket string, q url.Values, out any) error {
 		return err
 	}
 	return xml.Unmarshal(r.Body, out)
+}
+
+type s3Bucket struct{ Name, CreationDate string }
+
+func (s *s3Client) buckets() ([]s3Bucket, error) {
+	var res struct {
+		Buckets struct{ Bucket []s3Bucket }
+	}
+	err := s.get("", nil, &res)
+	return res.Buckets.Bucket, err
 }
 
 type s3Object struct {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/arnaudmorin/openstacg/internal/cli"
 	"github.com/arnaudmorin/openstacg/internal/cloud"
+	"github.com/arnaudmorin/openstacg/internal/svc/objectstore"
 )
 
 //go:embed static
@@ -36,7 +37,8 @@ type Server struct {
 	mux    *http.ServeMux
 
 	mu   sync.Mutex
-	runs []runEntry
+	runs []*runEntry
+	s3   objectstore.Store
 }
 
 type runEntry struct {
@@ -44,6 +46,10 @@ type runEntry struct {
 	Argv []string  `json:"argv"`
 	Code int       `json:"code"`
 	Dur  float64   `json:"dur"`
+
+	ID       string `json:"id,omitempty"`
+	Running  bool   `json:"running,omitempty"`
+	Progress string `json:"progress,omitempty"`
 }
 
 // New returns the UI handler for a server listening on 127.0.0.1:port.
@@ -58,6 +64,11 @@ func New(r *cli.Runner, port int) *Server {
 	s.mux.HandleFunc("POST /api/run", s.run)
 	s.mux.HandleFunc("GET /api/activity", s.activity)
 	s.mux.HandleFunc("/api/os/{svc}/{path...}", s.proxy)
+	s.mux.HandleFunc("GET /api/objects/{store}", s.objects(containers))
+	s.mux.HandleFunc("GET /api/objects/{store}/list", s.objects(listObjects))
+	s.mux.HandleFunc("GET /api/objects/{store}/count", s.objects(countObjects))
+	s.mux.HandleFunc("PUT /api/objects/{store}/upload", s.objects(upload))
+	s.mux.HandleFunc("GET /api/objects/{store}/download", s.objects(download))
 	return s
 }
 
@@ -93,7 +104,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "Open the link printed by openstacg web.\n")
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-Openstacg") != "1" {
+	// A download is a plain link, which cannot set the header.
+	link := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/download") && r.Header.Get("Sec-Fetch-Site") == "same-origin"
+	if strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-Openstacg") != "1" && !link {
 		http.Error(w, "missing X-Openstacg header", http.StatusForbidden)
 		return
 	}
@@ -126,6 +139,19 @@ func writeErr(w http.ResponseWriter, status int, msg, reqID string) {
 	writeJSON(w, status, map[string]any{"error": map[string]any{"message": msg, "status": status, "requestId": reqID}})
 }
 
+func writeAPIErr(w http.ResponseWriter, err error) {
+	var he *cloud.HTTPError
+	var nf *cli.NotFoundError
+	switch {
+	case errors.As(err, &he):
+		writeErr(w, he.Status, he.Message, he.RequestID)
+	case errors.As(err, &nf):
+		writeErr(w, http.StatusNotFound, err.Error(), "")
+	default:
+		writeErr(w, http.StatusBadGateway, err.Error(), "")
+	}
+}
+
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	sess := s.r.Session()
 	cfg := s.r.Config()
@@ -134,6 +160,9 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 		if _, err := sess.Endpoint(svc); err == nil {
 			avail = append(avail, svc)
 		}
+	}
+	if objectstore.HasS3(sess) {
+		avail = append(avail, "s3")
 	}
 	pdid, pdname := sess.ProjectDomain()
 	var roles []string
@@ -174,6 +203,7 @@ func (s *Server) spec(w http.ResponseWriter, r *http.Request) {
 type runReq struct {
 	Argv  []string          `json:"argv"`
 	Files map[string]string `json:"files"`
+	ID    string            `json:"id"` // to follow it in the activity
 }
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request) {
@@ -201,13 +231,20 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 			argv = append(argv, "--"+strings.TrimLeft(key, "-"), f.Name())
 		}
 	}
-	start := time.Now()
-	out, errOut, code := s.r.Exec(argv)
+	e := &runEntry{Time: time.Now(), Argv: rq.Argv, ID: rq.ID, Running: true}
 	s.mu.Lock()
-	s.runs = append(s.runs, runEntry{Time: start, Argv: rq.Argv, Code: code, Dur: time.Since(start).Seconds()})
+	s.runs = append(s.runs, e)
 	if len(s.runs) > 200 {
 		s.runs = s.runs[len(s.runs)-200:]
 	}
+	s.mu.Unlock()
+	out, errOut, code := s.r.Exec(argv, func(msg string) {
+		s.mu.Lock()
+		e.Progress = msg
+		s.mu.Unlock()
+	})
+	s.mu.Lock()
+	e.Code, e.Dur, e.Running = code, time.Since(e.Time).Seconds(), false
 	s.mu.Unlock()
 	res := map[string]any{"code": code, "stderr": strings.TrimSpace(string(errOut))}
 	if v, err := cloud.Decode(out); err == nil && v != nil {
@@ -220,7 +257,10 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	runs := append([]runEntry(nil), s.runs...)
+	runs := make([]runEntry, len(s.runs))
+	for i, e := range s.runs {
+		runs[i] = *e
+	}
 	s.mu.Unlock()
 	var calls []map[string]any
 	for _, t := range s.r.Session().Timings() {
@@ -246,12 +286,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := s.r.Call(r.PathValue("svc"), rq)
 	if err != nil {
-		var he *cloud.HTTPError
-		if errors.As(err, &he) {
-			writeErr(w, he.Status, he.Message, he.RequestID)
-			return
-		}
-		writeErr(w, http.StatusBadGateway, err.Error(), "")
+		writeAPIErr(w, err)
 		return
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != "" {

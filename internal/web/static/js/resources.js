@@ -1,4 +1,4 @@
-import { listAll, os } from './api.js';
+import { listAll, os, objects } from './api.js';
 import { define, load, peek, refresh } from './store.js';
 import { h, status, tone, bytes, ago, short, pretty, copyable } from './dom.js';
 
@@ -32,6 +32,7 @@ function deviceName(p) {
   return short(p.device_id);
 }
 
+const bucketLink = (key, o) => h('a', { href: `#/${key}/${encodeURIComponent(o.name)}` }, o.name);
 const refID = key => o => String(o[key] || '').split('/').pop();
 
 const busyStatus = o => tone(o.status) === 'busy';
@@ -330,6 +331,23 @@ export const R = {
     ],
     transient: o => isLive(o.state),
   },
+  swift: {
+    title: 'Swift containers', one: 'container', many: 'containers', svc: 'object-store', noun: 'container', store: true, idKey: 'name', fetch: () => objects.containers('swift'),
+    cols: [
+      { t: 'Name', v: o => bucketLink('swift', o), s: o => o.name },
+      { t: 'Objects', v: o => o.count.toLocaleString(), s: o => o.count, cls: 'num' },
+      { t: 'Size', v: o => bytes(o.bytes), s: o => o.bytes, cls: 'num' },
+      { t: 'Modified', v: o => ago(utc(o.modified)), s: o => o.modified },
+    ],
+  },
+  s3: {
+    title: 'S3 buckets', one: 'bucket', many: 'buckets', svc: 's3', noun: 's3 bucket', store: true, idKey: 'name', fetch: () => objects.containers('s3'),
+    fix: e => e.status === 412 && { label: 'Create S3 keys', command: 'ec2 credentials create' },
+    cols: [
+      { t: 'Name', v: o => bucketLink('s3', o), s: o => o.name },
+      { t: 'Created', v: o => ago(o.modified), s: o => o.modified },
+    ],
+  },
   hypervisors: {
     title: 'Hypervisors', one: 'hypervisor', svc: 'compute', noun: 'hypervisor', path: '/os-hypervisors', list: '/os-hypervisors/detail', key: 'hypervisors', item: 'hypervisor',
     nameKey: 'hypervisor_hostname', fixed: true,
@@ -424,7 +442,7 @@ for (const [key, r] of Object.entries(R)) {
   r.itemPath = id => `${r.path}/${encodeURIComponent(id)}`;
   define(key, {
     transient: r.transient,
-    fetch: async () => {
+    fetch: r.fetch || (async () => {
       let items;
       try {
         const query = { ...r.query, ...(scope.all && r.all), ...(r.latest && { limit: r.latest }) };
@@ -435,7 +453,7 @@ for (const [key, r] of Object.entries(R)) {
       }
       if (r.unwrap) items = items.map(r.unwrap);
       return r.sort ? items.sort(r.sort) : items;
-    },
+    }),
   });
 }
 

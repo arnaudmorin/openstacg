@@ -18,7 +18,7 @@ async function req(method, url, body, quiet) {
     const text = await r.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-    if (r.status === 401 && !url.startsWith('/api/os/')) throw new ApiError('The session ended: open the link printed by openstacg web again.', 401);
+    if (r.status === 401 && !/^\/api\/(os|objects)\//.test(url)) throw new ApiError('The session ended: open the link printed by openstacg web again.', 401);
     if (!r.ok) throw new ApiError(data?.error?.message || r.statusText || 'Request failed', r.status, data?.error?.requestId);
     return data;
   } catch (e) {
@@ -76,12 +76,41 @@ export async function listAll(svc, path, key, q = {}, pages = 50) {
   return out;
 }
 
+const objURL = (store, op, q) => `/api/objects/${store}${op}${qs(q)}`;
+
+export const objects = {
+  containers: store => req('GET', objURL(store, '')),
+  list: (store, container, prefix, marker) => req('GET', objURL(store, '/list', { container, prefix, marker })),
+  count: async (store, container, prefix) => (await req('GET', objURL(store, '/count', { container, prefix }))).count,
+  url: (store, container, name) => objURL(store, '/download', { container, name }),
+  // fetch cannot tell the progress of an upload.
+  upload(store, container, name, file, onprogress, signal) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open('PUT', objURL(store, '/upload', { container, name }));
+      x.setRequestHeader('X-Openstacg', '1');
+      x.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      x.upload.onprogress = e => onprogress(e.loaded);
+      x.onload = () => {
+        if (x.status < 300) { resolve(); return; }
+        let err;
+        try { err = JSON.parse(x.responseText).error; } catch { /* no details */ }
+        reject(new ApiError(`${name}: ${err?.message || x.statusText}`, x.status, err?.requestId));
+      };
+      x.onerror = () => reject(new ApiError(`${name}: the upload was interrupted`, 0));
+      x.onabort = () => reject(signal.reason);
+      signal.addEventListener('abort', () => x.abort());
+      x.send(file);
+    });
+  },
+};
+
 export const whoami = () => req('GET', '/api/whoami');
 export const spec = () => req('GET', '/api/spec');
 export const activity = () => req('GET', '/api/activity', undefined, true);
 
-export async function run(argv, files) {
-  const res = await req('POST', '/api/run', { argv, files });
+export async function run(argv, files, id) {
+  const res = await req('POST', '/api/run', { argv, files, id });
   if (res.code !== 0) {
     const lines = (res.stderr || 'Command failed').split('\n').filter(Boolean);
     const msg = (lines.find(l => l.startsWith('Error:')) || lines.pop()).replace(/^Error:\s*/, '');

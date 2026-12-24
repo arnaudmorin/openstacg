@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,7 +86,11 @@ func (t target) count() (string, error) {
 		}
 		q = next
 	}
-	return fmt.Sprintf("%d objects, %s", n, cli.Size(size)+"B"), nil
+	what := "objects"
+	if n == 1 {
+		what = "object"
+	}
+	return fmt.Sprintf("%d %s, %sB", n, what, cli.Size(size)), nil
 }
 
 func (t target) purge(c *cli.Ctx) error {
@@ -126,13 +131,13 @@ func (t target) empty(c *cli.Ctx, before int) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		d, err := t.del(items)
-		if err != nil {
-			failed = err
-		}
-		n += d
-		if c.StderrTTY() {
-			fmt.Fprintf(c.Stderr(), "\r%d objects deleted\r", before+n)
+		for some := range slices.Chunk(items, 1000) {
+			d, err := t.del(some)
+			if err != nil {
+				failed = err
+			}
+			n += d
+			c.Progress(fmt.Sprintf("%d objects deleted", before+n))
 		}
 		q = next
 	}

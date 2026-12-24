@@ -27,16 +27,16 @@ func TestRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, code := r.Exec([]string{"zz", "ech", "hi"})
+	out, _, code := r.Exec([]string{"zz", "ech", "hi"}, nil)
 	var got map[string]any
 	if code != 0 || json.Unmarshal(out, &got) != nil || got["x"] != "hi" {
 		t.Fatalf("code %d out %s", code, out)
 	}
-	if _, errOut, code := r.Exec([]string{"zz", "fail"}); code != 1 || !strings.Contains(string(errOut), "boom") {
+	if _, errOut, code := r.Exec([]string{"zz", "fail"}, nil); code != 1 || !strings.Contains(string(errOut), "boom") {
 		t.Fatalf("code %d stderr %s", code, errOut)
 	}
 	for _, argv := range [][]string{{"console", "connect", "s"}, {"zz", "echo", "--file", "-", "x"}, {"zz", "echo", "x", "--watch"}, {"nope"}} {
-		if _, _, code := r.Exec(argv); code != 2 {
+		if _, _, code := r.Exec(argv, nil); code != 2 {
 			t.Errorf("%v: code %d, want 2", argv, code)
 		}
 	}

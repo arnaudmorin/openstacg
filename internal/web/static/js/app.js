@@ -7,19 +7,21 @@ import { overview } from './views/overview.js';
 import { list } from './views/list.js';
 import { commands, palette } from './views/commands.js';
 import { activity } from './views/activity.js';
+import { browse } from './views/objects.js';
 
 const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: 'overview' },
-  { id: 'compute', label: 'Compute', icon: 'compute', svc: 'compute', tabs: ['servers', 'flavors', 'keypairs', 'servergroups'] },
-  { id: 'images', label: 'Images', icon: 'image', svc: 'image', tabs: ['images'] },
-  { id: 'volumes', label: 'Volumes', icon: 'volume', svc: 'volume', tabs: ['volumes', 'snapshots', 'backups', 'voltypes'] },
-  { id: 'shares', label: 'Shares', icon: 'share', svc: 'shared-file-system', tabs: ['shares', 'ssnaps', 'sharenets'] },
-  { id: 'network', label: 'Network', icon: 'network', svc: 'network', tabs: ['networks', 'subnets', 'routers', 'ports', 'secgroups', 'fips'] },
-  { id: 'lb', label: 'Balancers', icon: 'balancer', svc: 'load-balancer', tabs: ['lbs'] },
-  { id: 'dns', label: 'DNS', icon: 'dns', svc: 'dns', tabs: ['zones'] },
-  { id: 'secrets', label: 'Secrets', icon: 'key', svc: 'key-manager', tabs: ['secrets', 'containers'] },
-  { id: 'workflow', label: 'Workflows', icon: 'workflow', svc: 'workflow', tabs: ['workflows', 'executions'] },
-  { id: 'identity', label: 'Identity', icon: 'identity', svc: 'identity', tabs: ['projects', 'users'] },
+  { id: 'compute', label: 'Compute', icon: 'compute', tabs: ['servers', 'flavors', 'keypairs', 'servergroups'] },
+  { id: 'images', label: 'Images', icon: 'image', tabs: ['images'] },
+  { id: 'volumes', label: 'Volumes', icon: 'volume', tabs: ['volumes', 'snapshots', 'backups', 'voltypes'] },
+  { id: 'shares', label: 'Shares', icon: 'share', tabs: ['shares', 'ssnaps', 'sharenets'] },
+  { id: 'objects', label: 'Objects', icon: 'bucket', tabs: ['swift', 's3'] },
+  { id: 'network', label: 'Network', icon: 'network', tabs: ['networks', 'subnets', 'routers', 'ports', 'secgroups', 'fips'] },
+  { id: 'lb', label: 'Balancers', icon: 'balancer', tabs: ['lbs'] },
+  { id: 'dns', label: 'DNS', icon: 'dns', tabs: ['zones'] },
+  { id: 'secrets', label: 'Secrets', icon: 'key', tabs: ['secrets', 'containers'] },
+  { id: 'workflow', label: 'Workflows', icon: 'workflow', tabs: ['workflows', 'executions'] },
+  { id: 'identity', label: 'Identity', icon: 'identity', tabs: ['projects', 'users'] },
   { id: 'admin', label: 'Admin', icon: 'shield', admin: true, tabs: ['hypervisors', 'computesvcs', 'aggregates', 'computemigs', 'bmnodes', 'bmports'] },
   { id: 'commands', label: 'Commands', icon: 'terminal' },
 ];
@@ -47,7 +49,7 @@ function route() {
   clear($('.bar .title'), sec.label);
   document.title = `${sec.label} · openstacg`;
   line(true);
-  const view = key + '|' + (key === 'commands' ? rest.join('/') : '');
+  const view = key + '|' + (key === 'commands' || R[key]?.store ? JSON.stringify(rest) : '');
   if (view === current && R[key]) { cleanup?.detail?.(rest[0]); return; }
   current = view;
   closeAll();
@@ -58,6 +60,7 @@ function route() {
   main.scrollTop = 0;
   if (sec.id === 'overview') cleanup = overview(main, sections);
   else if (sec.id === 'commands') cleanup = commands(main, rest[0]);
+  else if (R[key].store && rest[0]) cleanup = browse(main, key, rest[0], rest[1]);
   else cleanup = list(main, key, sec.tabs, rest[0]);
 }
 
@@ -111,7 +114,7 @@ async function boot() {
     h('span', null, [who.userDescription || who.user, who.projectDescription || who.project].filter(Boolean).flatMap((x, i) => [i ? ' · ' : '', copyable(x)])),
     h('span', { class: 'faint' }, [who.cloud, who.region].filter(Boolean).join(' · ') || 'OpenStack'));
   const usable = t => me.services.includes(R[t].svc);
-  sections = SECTIONS.filter(s => (!s.svc || me.services.includes(s.svc)) && (!s.admin || (me.roles?.includes('admin') && s.tabs.some(usable))))
+  sections = SECTIONS.filter(s => (!s.tabs || s.tabs.some(usable)) && (!s.admin || me.roles?.includes('admin')))
     .map(s => s.tabs ? { ...s, tabs: s.tabs.filter(usable) } : s);
   nav();
   addEventListener('hashchange', route);
