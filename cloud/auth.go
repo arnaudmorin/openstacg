@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,9 +30,11 @@ var PromptPassword = func(prompt string) (string, error) {
 	return string(pw), err
 }
 
-func (s *Session) Authenticate() error { return s.authenticate(s.Cache) }
+func (s *Session) Authenticate() error { return s.AuthenticateContext(context.Background()) }
 
-func (s *Session) authenticate(useCache bool) error {
+func (s *Session) AuthenticateContext(ctx context.Context) error { return s.authenticate(ctx, s.Cache) }
+
+func (s *Session) authenticate(ctx context.Context, useCache bool) error {
 	a := s.Cfg.Auth
 	switch s.Cfg.AuthType {
 	case "none", "noauth":
@@ -47,9 +50,9 @@ func (s *Session) authenticate(useCache bool) error {
 		return fmt.Errorf("missing auth URL (set OS_AUTH_URL, --os-auth-url or use --os-cloud)")
 	}
 	if !builtinAuth(s.Cfg.AuthType) {
-		return s.authPlugin()
+		return s.authPlugin(ctx)
 	}
-	base, err := s.identityBase(a["auth_url"])
+	base, err := s.identityBase(ctx, a["auth_url"])
 	if err != nil {
 		return err
 	}
@@ -89,7 +92,7 @@ func (s *Session) authenticate(useCache bool) error {
 	if sc := s.scope(); sc != nil && s.Cfg.AuthType != "v3applicationcredential" {
 		auth["scope"] = sc
 	}
-	r, err := s.do(Req{Method: "POST", URL: base + "/auth/tokens", Body: map[string]any{"auth": auth}, NoAuth: true})
+	r, err := s.do(ctx, Req{Method: "POST", URL: base + "/auth/tokens", Body: map[string]any{"auth": auth}, NoAuth: true})
 	if err != nil {
 		if he, ok := err.(*HTTPError); ok && he.Status == 401 {
 			he.Message = "authentication failed: " + he.Message
@@ -125,12 +128,12 @@ func (s *Session) setToken(tok string, body any) {
 	s.expires, _ = time.Parse(time.RFC3339, str(s.tok["expires_at"]))
 }
 
-func (s *Session) identityBase(authURL string) (string, error) {
+func (s *Session) identityBase(ctx context.Context, authURL string) (string, error) {
 	u := strings.TrimRight(authURL, "/")
 	if strings.HasSuffix(u, "/v3") || strings.HasSuffix(u, "/v2.0") {
 		return v3URL(u), nil
 	}
-	r, err := s.do(Req{Method: "GET", URL: u + "/", NoAuth: true, OK: []int{200, 300}})
+	r, err := s.do(ctx, Req{Method: "GET", URL: u + "/", NoAuth: true, OK: []int{200, 300}})
 	if err == nil {
 		m, _ := r.JSON()
 		var vals []any

@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +37,7 @@ type pluginOutput struct {
 
 // authPlugin gets a token from the openstacg-auth-<type> program found in PATH.
 // It reads the configuration as JSON on stdin and prints a pluginOutput.
-func (s *Session) authPlugin() error {
+func (s *Session) authPlugin(ctx context.Context) error {
 	if !pluginName.MatchString(s.Cfg.AuthType) {
 		return fmt.Errorf("auth type %q is not supported", s.Cfg.AuthType)
 	}
@@ -50,9 +51,13 @@ func (s *Session) authPlugin() error {
 	c := s.Cfg
 	in, _ := json.Marshal(pluginInput{c.AuthType, c.Auth, c.RegionName, c.Interface, c.Verify, c.CACert, c.Cert, c.Key})
 	var out bytes.Buffer
-	cmd := exec.Command(path)
+	cmd := exec.CommandContext(ctx, path)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(in), &out, os.Stderr
-	if err := cmd.Run(); err != nil {
+	// A browser started by the plugin may keep its outputs open.
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Run(); ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", name, ctx.Err())
+	} else if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("%s: %v", name, err)
 	}
 	var o pluginOutput

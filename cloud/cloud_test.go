@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -419,5 +420,33 @@ func TestParentRegion(t *testing.T) {
 	}
 	if u, err := s.catalogURL("compute"); err == nil {
 		t.Errorf("compute: %q", u)
+	}
+}
+
+func TestCancel(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	plugin := fakePlugin(t, "slow", "")
+	os.WriteFile(plugin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755)
+	s, err := NewSession(&Config{AuthType: "slow", Verify: true, Auth: map[string]string{"auth_url": srv.URL}}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func(context.Context) error{
+		"request": func(ctx context.Context) error {
+			_, err := s.DoContext(ctx, Req{Method: "GET", URL: srv.URL})
+			return err
+		},
+		"plugin": s.AuthenticateContext,
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		start := time.Now()
+		if err := f(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+			t.Errorf("%s: %v after %v", name, err, time.Since(start))
+		}
+		cancel()
 	}
 }
