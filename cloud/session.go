@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -125,6 +126,20 @@ func NewSession(cfg *Config, debug, cache bool) (*Session, error) {
 		Cache:     cache,
 		endpoints: map[string]string{},
 	}, nil
+}
+
+// WithRegion returns a session on another region with the same token.
+func (s *Session) WithRegion(region string) *Session {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cfg := *s.Cfg
+	cfg.RegionName = region
+	cfg.Auth = maps.Clone(cfg.Auth) // a prompted password is written there
+	return &Session{
+		Cfg: &cfg, HTTP: s.HTTP, Debug: s.Debug, Cache: s.Cache, KeyringOnly: s.KeyringOnly, PluginStderr: s.PluginStderr,
+		token: s.token, tok: s.tok, catalog: s.catalog, expires: s.expires, cached: s.cached, authURL: s.authURL,
+		authHeaders: s.authHeaders, endpoints: map[string]string{},
+	}
 }
 
 type Req struct {

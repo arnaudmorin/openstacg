@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -167,6 +168,9 @@ func TestPublicClouds(t *testing.T) {
 	}
 	if c, err = Load(map[string]string{"cloud": "prof"}); err != nil || c.RegionName != "OTHER" {
 		t.Fatalf("profile should win over cloud: %+v %v", c, err)
+	}
+	if got := Clouds(); !slices.Equal(got, []string{"infra", "prof"}) {
+		t.Fatalf("clouds %q", got)
 	}
 }
 
@@ -402,6 +406,21 @@ func TestConcurrentReauth(t *testing.T) {
 	}
 	if err := s.Refresh(); err != nil || auths != 3 {
 		t.Fatalf("second refresh: err=%v auths=%d", err, auths)
+	}
+}
+
+func TestWithRegion(t *testing.T) {
+	eps := []any{}
+	for _, r := range []string{"R1", "R2"} {
+		eps = append(eps, map[string]any{"interface": "public", "region_id": r, "url": "http://" + r + "/v2.1"})
+	}
+	s := &Session{Cfg: &Config{Interface: "public", RegionName: "R1", Auth: map[string]string{}}, token: "tok",
+		catalog: []any{map[string]any{"type": "compute", "endpoints": eps}}, endpoints: map[string]string{}}
+	other := s.WithRegion("R2")
+	for s, want := range map[*Session]string{s: "http://R1/v2.1", other: "http://R2/v2.1"} {
+		if u, err := s.Endpoint("compute"); u != want || err != nil || s.Token() != "tok" {
+			t.Errorf("got %q %v, want %q", u, err, want)
+		}
 	}
 }
 
